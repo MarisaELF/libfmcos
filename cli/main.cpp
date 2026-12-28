@@ -608,6 +608,7 @@ private:
         std::string usage;
         std::string summary;
         bool (Cli::*handler)(const std::vector<std::string>&) = nullptr;
+        std::string category;
     };
 
     Card card_;
@@ -617,6 +618,8 @@ private:
     std::unique_ptr<ReadlineCompat> readline_;
     std::string backend_name_ = "demo";
     std::map<std::string, CommandSpec> commands_;
+    std::string current_category_ = "其他";
+    std::vector<std::string> category_order_;
 
     Bytes last_challenge_;
     bool lp_enabled_ = false;
@@ -635,9 +638,17 @@ private:
         return lp;
     }
 
+    void set_category(const std::string& category) {
+        current_category_ = category;
+        if (std::find(category_order_.begin(), category_order_.end(), category) ==
+            category_order_.end()) {
+            category_order_.push_back(category);
+        }
+    }
+
     void add_command(const std::string& name, const std::string& usage,
                      const std::string& summary, bool (Cli::*handler)(const std::vector<std::string>&)) {
-        commands_[name] = CommandSpec{name, usage, summary, handler};
+        commands_[name] = CommandSpec{name, usage, summary, handler, current_category_};
         g_command_names.push_back(name);
     }
 
@@ -711,6 +722,7 @@ private:
     // ------------------------------------------------------------- commands
 
     void register_commands() {
+        set_category("系统与调试");
         add_command("help", "help [command]", "显示帮助或某命令用法",
                     &Cli::cmd_help);
         add_command("exit", "exit", "退出 CLI", &Cli::cmd_exit);
@@ -728,6 +740,7 @@ private:
         add_command("raw", "raw <cla> <ins> <p1> <p2> [data-hex] [le]",
                     "按字段构造并发送 APDU（cla/ins/p1/p2 为十六进制）", &Cli::cmd_raw);
 
+        set_category("安全认证与线路保护");
         add_command("getchallenge", "getchallenge [le]", "GET CHALLENGE 并保存随机数供线路保护使用",
                     &Cli::cmd_getchallenge);
         add_command("external", "external <key-id> <encrypted-8-byte-hex>",
@@ -738,6 +751,7 @@ private:
         add_command("internal", "internal <encrypt|decrypt|mac> <key-id> <data-hex>",
                     "INTERNAL AUTHENTICATE", &Cli::cmd_internal);
 
+        set_category("文件操作");
         add_command("select", "select <fid <FID>|name <ascii>|namehex <hex>|mf>",
                     "选择文件/目录", &Cli::cmd_select);
         add_command("read", "read <offset> <length> [short-fid]",
@@ -751,11 +765,15 @@ private:
                     "UPDATE RECORD", &Cli::cmd_updaterecord);
         add_command("appendrecord", "appendrecord <data-hex> [short-fid]",
                     "APPEND RECORD", &Cli::cmd_appendrecord);
-        add_command("verifypin", "verifypin <key-id> <pin>", "VERIFY PIN", &Cli::cmd_verifypin);
+        set_category("密钥与 PIN 管理");
+        add_command("verifypin", "verifypin <key-id <pin>", "VERIFY PIN", &Cli::cmd_verifypin);
+        set_category("文件操作");
         add_command("erase", "erase", "ERASE DF", &Cli::cmd_erase);
+        set_category("密钥与 PIN 管理");
         add_command("writekey",
                     "writekey <add|update> <key-id> <key-type> <key-hex> [usage] [change] [next] [errcnt] | writekey raw <p1> <key-id> <data-hex>",
                     "WRITE KEY", &Cli::cmd_writekey);
+        set_category("文件操作");
         add_command("createdf",
                     "createdf <fid> <space> <name-or-hex:name> [create-perm] [erase-perm] [app-fid] [prot-flags]",
                     "CREATE FILE (DF)", &Cli::cmd_createdf);
@@ -770,12 +788,14 @@ private:
         add_command("createkeyfile", "createkeyfile <fid> <space> <df-short-id> [add-perm]",
                     "CREATE FILE (key file)", &Cli::cmd_createkeyfile);
 
+        set_category("卡片与应用管理");
         add_command("cardblock", "cardblock <auto <line-key-hex>|raw <mac4-hex>>",
                     "CARD BLOCK", &Cli::cmd_cardblock);
         add_command("appblock", "appblock <auto <line-key-hex>|raw <mac4-hex>> [permanent]",
                     "APPLICATION BLOCK", &Cli::cmd_appblock);
         add_command("appunblock", "appunblock <auto <line-key-hex>|raw <mac4-hex>>",
                     "APPLICATION UNBLOCK", &Cli::cmd_appunblock);
+        set_category("密钥与 PIN 管理");
         add_command("pinunblock",
                     "pinunblock <auto <key-id> <new-pin> <line-key-hex>|raw <key-id> <encrypted-hex> <mac4-hex>>",
                     "PIN UNBLOCK", &Cli::cmd_pinunblock);
@@ -785,6 +805,7 @@ private:
         add_command("changepin", "changepin <key-id> <old-pin> <new-pin>",
                     "CHANGE PIN（明文）", &Cli::cmd_changepin);
 
+        set_category("交易（高层）");
         add_command("load",
                     "load <ed|ep> <key-id> <key-hex> <amount> <terminal-hex> [host-date] [host-time]",
                     "高层圈存交易（INITIALIZE FOR LOAD + CREDIT FOR LOAD）",
@@ -819,6 +840,7 @@ private:
                     "GET TRANSACTION PROVE", &Cli::cmd_getprove);
 
         // Low-level transaction commands for scripted use / debugging.
+        set_category("交易（低层）");
         add_command("initload", "initload <ed|ep> <key-id> <amount> <terminal-hex>",
                     "INITIALIZE FOR LOAD", &Cli::cmd_initload);
         add_command("creditload", "creditload <date> <time> <mac2-hex>",
@@ -843,6 +865,7 @@ private:
                     "INITIALIZE FOR GREY LOCK", &Cli::cmd_initgrey);
         add_command("initgreyunlock", "initgreyunlock <ed|ep> <key-id> <terminal-hex>",
                     "INITIALIZE FOR GREY UNLOCK", &Cli::cmd_initgreyunlock);
+        set_category("原始封装命令");
         add_command("getresponse", "getresponse <le>", "GET RESPONSE", &Cli::cmd_getresponse);
         add_command("unblock", "unblock <p1> <p2> [data-hex] [le]", "UNBLOCK 原始封装",
                     &Cli::cmd_unblock);
@@ -850,11 +873,13 @@ private:
         add_command("charge", "charge <p1> <p2> [data-hex] [le]", "CHARGE 原始封装",
                     &Cli::cmd_charge);
 
+        set_category("目录扫描");
         add_command("scan",
                     "scan [--start-fid FID | --start-name ASCII | --start-name-hex HEX] "
                     "[--recursive|--no-recursive] [--depth N] [--fids A,B,...] [--fid-range BEG-END]",
                     "枚举 SELECT FID 扫描目录并输出 JSON", &Cli::cmd_scan);
 
+        set_category("安全认证与线路保护");
         add_command("lp", "lp <on|off|status|key <key-hex>>",
                     "线路保护配置（配合 getchallenge 使用）", &Cli::cmd_lp);
         add_command("lpenc", "lpenc <on|off>", "打开/关闭线路加密", &Cli::cmd_lpenc);
@@ -865,14 +890,22 @@ private:
 
     bool cmd_help(const std::vector<std::string>& args) {
         if (args.empty()) {
+            std::map<std::string, std::vector<std::string>> grouped;
+            for (const auto& kv : commands_) {
+                grouped[kv.second.category].push_back(kv.first);
+            }
             std::cout << "可用命令:\n";
-            std::vector<std::string> names;
-            for (const auto& kv : commands_) names.push_back(kv.first);
-            std::sort(names.begin(), names.end());
-            for (const auto& name : names) {
-                const auto& spec = commands_.at(name);
-                std::cout << "  " << std::left << std::setw(18) << spec.name
-                          << spec.summary << "\n";
+            for (const auto& category : category_order_) {
+                auto it = grouped.find(category);
+                if (it == grouped.end()) continue;
+                auto names = it->second;
+                std::sort(names.begin(), names.end());
+                std::cout << "\n[" << category << "]\n";
+                for (const auto& name : names) {
+                    const auto& spec = commands_.at(name);
+                    std::cout << "  " << std::left << std::setw(18) << spec.name
+                              << spec.summary << "\n";
+                }
             }
             std::cout << "\n使用 help <命令> 查看具体用法。\n";
             return true;
@@ -882,7 +915,8 @@ private:
             std::cout << "未知命令: " << args[0] << "\n";
             return false;
         }
-        std::cout << "用法: " << it->second.usage << "\n"
+        std::cout << "类别: " << it->second.category << "\n"
+                  << "用法: " << it->second.usage << "\n"
                   << "说明: " << it->second.summary << "\n";
         return true;
     }

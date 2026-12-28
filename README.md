@@ -22,8 +22,8 @@ make test       # 构建并运行单元测试（全部基于 MockCard）
 make clean
 ```
 
-仅需要 g++（C++17）和标准 C 库；PN532/PCSC 使用 `-ldl`，readline 为运行时可选加载，
-没有开发头文件也能编译。
+仅需要 g++（C++17）和标准 C 库；构建和链接参数由 Makefile 管理，PN532/PCSC 与 readline
+均无需额外开发库。
 
 ## 快速使用
 
@@ -54,11 +54,8 @@ req.key = from_hex("1111111111111111");
 auto result = perform_load_transaction(card, req);
 ```
 
-编译：
-
-```bash
-g++ -std=c++17 -Iinclude your_code.cpp build/libfmcos.a -ldl -lpthread -o your_app
-```
+集成时将 `include/` 加入头文件搜索路径并链接 `build/libfmcos.a` 即可，具体编译和链接参数以
+Makefile 为准。
 
 自定义传输只需注册回调：
 

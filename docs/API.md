@@ -7,7 +7,7 @@
 - 命名空间：`fmcos`
 - 头文件目录：`include/fmcos/`
 - 静态库：`build/libfmcos.a`
-- 依赖：仅 C++17 标准库和 `-ldl`（PN532/PCSC 使用，库本身不强制使用）
+- 依赖：仅 C++17 标准库和标准 C 库；Linux 下 PN532/PCSC 所需的链接参数由 Makefile 处理
 - 不依赖任何加密库或 JSON 库，DES/3DES/MAC 和 JSON 序列化均在本库内实现。
 
 ## 1. 核心类型（`types.hpp`）

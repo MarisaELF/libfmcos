@@ -3,7 +3,7 @@ AR ?= ar
 CXXFLAGS ?= -O2 -g
 CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -Iinclude
 LDFLAGS ?=
-LDLIBS ?= -ldl -lpthread
+LDLIBS ?= -ldl
 
 LIB_SRCS := $(wildcard src/*.cpp)
 LIB_OBJS := $(patsubst src/%.cpp,build/%.o,$(LIB_SRCS))
