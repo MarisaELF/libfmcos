@@ -2448,6 +2448,8 @@ int main(int argc, char **argv) {
     int rc = 0;
     for (const auto &c : commands) {
       rc = cli.execute_line(c);
+      if (rc != 0)
+        break;  // 批处理脚本模式：任一命令失败立即停止并返回非零
     }
     return rc;
   }

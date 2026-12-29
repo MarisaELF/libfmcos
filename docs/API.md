@@ -500,7 +500,8 @@ JSON 字段：
 
 交互式终端下通过 `dlopen("libreadline.so.8")` 动态加载 readline，支持命令和子关键字 Tab
 补全；没有 readline 时自动降级为普通 `std::getline` 输入。标准输入非终端时按批处理逐行
-执行。CLI 在未知命令、参数错误时给出最近命令建议和用法提示（`hint on/off` 可切换）。
+执行。`-c/--command` 批处理模式遇到第一条失败命令时立即停止并返回非零退出码，便于脚本
+使用。CLI 在未知命令、参数错误时给出最近命令建议和用法提示（`hint on/off` 可切换）。
 
 ### 6.2 交互命令
 
@@ -607,3 +608,49 @@ CLI 数值约定：FID、CLA/INS/P1/P2、密钥 ID、密钥类型和权限字节
 - 目录扫描 JSON（递归、非递归、按名称起点、错误返回、路径恢复）
 
 测试不连接真实读卡器。
+
+## 9. PAM 登录卡模块（`pam/`）
+
+`pam/` 目录提供基于 `INTERNAL AUTHENTICATE` 的刷卡登录实现，详见
+[pam/README.md](../pam/README.md)。主要接口（`pam/login_card.hpp`，命名空间
+`fmcos_login`）：
+
+| 接口 | 说明 |
+| --- | --- |
+| `LoginCardConfig` | 登录密钥配置：`key_id`、`key_type`、权限、目标 `aid`/`fid`、`key`（8/16/24 字节） |
+| `TransportOptions` | 读卡器后端配置（`pcsc`/`pn532`、reader、device） |
+| `serialize_key_file` / `parse_key_file` | `<home>/.fmcos-login/key` 文本格式序列化/解析 |
+| `load_key_file` / `save_key_file_secure` / `remove_key_file_secure` | 密钥文件安全读写（root 所有、权限检查、拒绝符号链接、原子写入） |
+| `select_login_application` | 选择 MF 后按 `aid` 或 `fid` 选择登录应用 |
+| `verify_login_challenge` / `verify_login_card` | 给定或自动生成 8 字节随机挑战，执行内部认证并与本地密钥复算结果比对 |
+| `with_card_transport` | 按 `TransportOptions` 打开 PC/SC 或 PN532 并执行回调 |
+
+构建产物：
+
+- `pam/build/pam_fmcos.so`：PAM 认证模块，检查目标用户家目录密钥文件的安全属性，
+  验证成功返回 `PAM_SUCCESS`，失败记录 `pam_syslog` 并返回 `PAM_AUTH_ERR`。
+- `pam/build/fmcos-login-card`：管理工具，支持 `provision`（写卡并保存密钥）、
+  `verify`、`show`、`remove`、`list`。
+
+`make -C pam test` 运行 `pam/tests/test_login_card.cpp`，测试密钥文件格式与安全属性、
+Mock 卡上的内部认证挑战应答（正确/错误密钥、错误 key id、错误应用、FID 回退）以及随机数
+生成。管理工具的写卡/删除操作需要 root 和真实卡片，自动测试不覆盖硬件路径。
+
+## 10. 消费卡发卡模板
+
+`docs/issue_purchase_card.template.sh` 是基于 `fmcos-cli` 的发卡模板，默认参数遵循手册
+附录 A：
+
+- `3F01` ADF 名称 `A00000000386980701`
+- 密钥文件 `0010`：主控外部认证 `00`（39）、圈存 `01`（3F）、消费 `02`（3E）、
+  圈提 `03`（3D）、修改透支 `04`（3C）、内部/TAC `05`（34）、线路保护 `06`（36）、
+  重装 PIN `07`（38）、PIN `08`（3A）、内部认证登录 `09`（30）、灰锁 `0A`（35）
+- 二进制文件 `0015`（30 字节，`A8` 线路保护）与 `0016`（39 字节，`A8` 线路保护）
+- 循环记录文件 `0018`（10×23 字节，SFI `18`，读权限 `F1`，写权限 `EF`）
+- ED 钱包 `0001`、EP 钱包 `0002`（交易明细 SFI `18`）
+
+脚本在每一步重新选择 MF/ADF 并完成外部认证；写 `0015`/`0016` 时先选择目标 EF 并启用
+`KEY_LINE` 线路保护。所有参数均可通过同名环境变量覆盖，`DRY_RUN=1` 仅打印 `fmcos-cli`
+命令，`TRACE=1` 打印 APDU 交互，`RUN_SMOKE_TEST=1`（默认）在最后校验 PIN 并查询钱包
+余额。模板中的默认密钥/数据仅作示例，真实发卡前必须替换。`mock`/`demo` 后端每次 CLI
+进程都会重置，不能跨脚本步骤保持状态，因此完整发卡仅支持 `pcsc`/`pn532` 读卡器。

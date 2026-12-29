@@ -11,6 +11,9 @@ FMCOS 2.0 卡片操作库与命令行工具（C++17 / gcc）。
 - 高层函数：给定密钥自动外部认证、LOAD / PURCHASE / CAPP / CASH / UNLOAD /
   UPDATE OVERDRAW / GREY 交易流程、目录枚举扫描输出 JSON
 - CLI 支持 Tab 补全、错误提示与用法提示、APDU 收发 trace、批处理模式
+- `docs/issue_purchase_card.template.sh`：消费卡发卡模板脚本（ADF、密钥、0015/0016/0018、ED/EP 钱包）
+- `pam/`：基于内部认证挑战应答的 PAM 刷卡登录模块 `pam_fmcos.so`、登录卡管理工具
+  `fmcos-login-card` 及使用说明（见 [pam/README.md](pam/README.md)）
 
 详细接口说明见 [docs/API.md](docs/API.md)。
 
@@ -19,6 +22,8 @@ FMCOS 2.0 卡片操作库与命令行工具（C++17 / gcc）。
 ```bash
 make            # 生成 build/libfmcos.a 和 build/fmcos-cli
 make test       # 构建并运行单元测试（全部基于 MockCard）
+make pam        # 构建 PAM 模块与登录卡管理工具（需要 PAM 开发头文件与 libpam）
+make pam-test   # 运行 PAM 登录卡核心逻辑测试
 make clean
 ```
 
@@ -166,14 +171,37 @@ printf 'apdu 00A40000023F00\nquit\n' | ./build/fmcos-cli --backend pcsc --trace
 08 PIN 123456
 ```
 
+## 消费卡发卡模板
+
+`docs/issue_purchase_card.template.sh` 是可直接复制修改的发卡脚本模板，按手册附录 A 建立
+ADF、密钥文件、公共/持卡人数据文件、循环交易明细文件以及 ED/EP 钱包，并写入 PAM 登录
+密钥。先预览命令，再连接真实读卡器执行：
+
+```bash
+# 仅打印将执行的命令，不访问卡片
+DRY_RUN=1 docs/issue_purchase_card.template.sh
+
+# 复制后替换密钥/PIN/持卡人数据再执行
+cp docs/issue_purchase_card.template.sh issue_purchase_card.sh
+chmod +x issue_purchase_card.sh
+BACKEND=pcsc PCSC_READER="ACS ACR122U PICC Interface 00 00" \
+  KEY_ADMIN=0011223344556677 PIN_VALUE=123456 ./issue_purchase_card.sh
+
+# 打印 APDU 交互
+TRACE=1 ./issue_purchase_card.sh
+```
+
+脚本中的默认密钥仅为模板示例，生产环境必须全部替换；脚本会真实写卡。
+
 ## 测试
 
 ```bash
 make test
+make pam-test
 ```
 
-当前环境未连接读卡器，测试全部通过 `MockCard` 验证协议、加解密算法、交易流程和扫描 JSON；
-PN532/PC/SC 后端为编译通过的状态，未在真实硬件上验证。
+当前环境未连接读卡器，测试全部通过 `MockCard` 验证协议、加解密算法、交易流程、扫描 JSON
+和 PAM 登录卡内部认证流程；PN532/PC/SC 后端及真实发卡流程需在有硬件时验证。
 
 ## 手册差异说明
 

@@ -12,7 +12,7 @@ LIB := build/libfmcos.a
 CLI := build/fmcos-cli
 TEST := build/fmcos-tests
 
-.PHONY: all clean test cli
+.PHONY: all clean test cli pam pam-test
 
 all: $(LIB) $(CLI)
 
@@ -34,5 +34,12 @@ $(TEST): tests/test_main.cpp $(LIB)
 test: $(TEST)
 	./$(TEST)
 
+# PAM 登录卡模块、管理工具及其测试（需要 Linux PAM 开发头文件与 libpam）
+pam:
+	$(MAKE) -C pam
+
+pam-test:
+	$(MAKE) -C pam test
+
 clean:
-	rm -rf build
+	rm -rf build pam/build
