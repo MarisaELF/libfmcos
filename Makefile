@@ -1,6 +1,6 @@
 CXX ?= g++
 AR ?= ar
-CXXFLAGS ?= -O2 -g
+CXXFLAGS ?= -O2 
 CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -Iinclude
 LDFLAGS ?=
 LDLIBS ?= -ldl

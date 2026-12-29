@@ -107,7 +107,7 @@ struct KeyRecord {
     uint8_t type = 0x39;          // byte 0: key type (may set 0x40/0x80 protection bits)
     uint8_t usage_rights = 0xF0;  // byte 1
     uint8_t change_rights = 0xFF; // byte 2
-    uint8_t next_state = 0x00;    // byte 3 (low nibble used by card)
+    uint8_t next_state = 0xFF;    // byte 3: post-auth security state
     uint8_t error_counter = 0x33; // byte 4 (high nibble max, low nibble left)
     Bytes key;                    // remaining bytes
 };

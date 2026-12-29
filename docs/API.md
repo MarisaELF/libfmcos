@@ -277,7 +277,7 @@ struct LineProtection {
 | `type` | `0x39` | 密钥类型字节（可含 `0x40/0x80` 保护位） |
 | `usage_rights` | `0xF0` | 使用权限 |
 | `change_rights` | `0xFF` | 修改权限 |
-| `next_state` | `0x00` | 错误后状态 |
+| `next_state` | `0xFF` | 外部认证成功后的安全状态（后续状态） |
 | `error_counter` | `0x33` | 高半字节为最大次数，低半字节为剩余次数 |
 | `key` | 空 | 密钥内容 |
 

@@ -111,33 +111,33 @@ struct Pn532::Impl {
     };
 
     bool try_parse_frame(const Bytes& buf, Frame& out, size_t& consumed) {
-        // Locate preamble 00 00 FF.
+        // Locate preamble 00 00 FF. Keep a trailing partial preamble so that
+        // byte-by-byte reads are not discarded.
         size_t start = 0;
-        while (start + 2 < buf.size() &&
-               !(buf[start] == 0x00 && buf[start + 1] == 0x00 && buf[start + 2] == 0xFF)) {
+        for (;;) {
+            if (buf.size() < start + 3) {
+                consumed = start;
+                return false;
+            }
+            if (buf[start] == 0x00 && buf[start + 1] == 0x00 && buf[start + 2] == 0xFF) {
+                break;
+            }
             ++start;
         }
-        if (start + 2 >= buf.size()) {
-            consumed = buf.size();
-            return false;
-        }
-        if (start + 3 >= buf.size()) {
+        if (buf.size() < start + 5) {
             consumed = start;
             return false;
         }
         uint8_t len = buf[start + 3];
-        if (start + 4 >= buf.size()) {
-            consumed = start;
-            return false;
-        }
         uint8_t lcs = buf[start + 4];
-        if (static_cast<uint8_t>(len + lcs) != 0x00) {
-            consumed = start + 1;
-            return false;
-        }
-        // Special ACK frame: 00 00 FF 00 FF 00
+        // Special ACK frame: 00 00 FF 00 FF 00. It uses LEN=0, LCS=FF and is
+        // not covered by the normal LEN + LCS == 0 rule.
         if (len == 0) {
-            if (start + 5 >= buf.size()) {
+            if (lcs != 0xFF) {
+                consumed = start + 1;
+                return false;
+            }
+            if (buf.size() < start + 6) {
                 consumed = start;
                 return false;
             }
@@ -146,27 +146,35 @@ struct Pn532::Impl {
                 return false;
             }
             out.data.clear();
-            out.raw.assign(buf.begin() + start, buf.begin() + start + 6);
+            out.raw.assign(buf.begin() + static_cast<std::ptrdiff_t>(start),
+                           buf.begin() + static_cast<std::ptrdiff_t>(start + 6));
             consumed = start + 6;
             return true;
         }
-        size_t total = start + 4 + 1 + 1 + len + 1 + 1;
+        if (static_cast<uint8_t>(len + lcs) != 0x00) {
+            consumed = start + 1;
+            return false;
+        }
+        // 3 preamble + LEN + LCS + payload(len) + DCS + postamble
+        size_t total = start + 7 + len;
         if (buf.size() < total) {
             consumed = start;
             return false;
         }
         // Validate DCS: sum(TFI + DATA) + DCS == 0
         uint8_t sum = 0;
-        for (size_t i = 0; i < static_cast<size_t>(len) + 1; ++i) {
+        for (size_t i = 0; i < static_cast<size_t>(len); ++i) {
             sum = static_cast<uint8_t>(sum + buf[start + 5 + i]);
         }
-        uint8_t dcs = buf[start + 5 + len + 1];
+        uint8_t dcs = buf[start + 5 + len];
         if (static_cast<uint8_t>(sum + dcs) != 0 || buf[start + total - 1] != 0x00) {
             consumed = start + 1;
             return false;
         }
-        out.data.assign(buf.begin() + start + 5, buf.begin() + start + 5 + len);
-        out.raw.assign(buf.begin() + start, buf.begin() + total);
+        out.data.assign(buf.begin() + static_cast<std::ptrdiff_t>(start + 5),
+                        buf.begin() + static_cast<std::ptrdiff_t>(start + 5 + len));
+        out.raw.assign(buf.begin() + static_cast<std::ptrdiff_t>(start),
+                       buf.begin() + static_cast<std::ptrdiff_t>(total));
         consumed = total;
         return true;
     }
@@ -203,7 +211,14 @@ struct Pn532::Impl {
         frame.insert(frame.end(), payload.begin(), payload.end());
         frame.push_back(checksum(frame, 5, 5 + payload.size()));
         frame.push_back(0x00);
-        write_all(frame);
+        // PN532 HSU wake-up sequence, required before each frame on modules
+        // that return to power-down between commands.
+        static const uint8_t kWakeup[] = {0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00};
+        Bytes tx;
+        tx.reserve(sizeof(kWakeup) + frame.size());
+        tx.insert(tx.end(), kWakeup, kWakeup + sizeof(kWakeup));
+        tx.insert(tx.end(), frame.begin(), frame.end());
+        write_all(tx);
         if (!expect_ack) return Frame{};
         Frame ack = read_frame(io_timeout_ms);
         if (!ack.raw.empty() && ack.raw.size() == 6 && ack.data.empty()) {
@@ -226,10 +241,12 @@ struct Pn532::Impl {
         if (resp.data.size() < 2 || resp.data[0] != 0xD5) {
             throw std::runtime_error("PN532 invalid response frame (missing 0xD5 TFI)");
         }
-        if (resp.data[1] != cmd_body[0]) {
+        // PN532 response command byte is request command + 1.
+        uint8_t expected = static_cast<uint8_t>(cmd_body[0] + 1);
+        if (resp.data[1] != expected) {
             char msg[64];
             std::snprintf(msg, sizeof(msg), "PN532 unexpected response command 0x%02X (wanted 0x%02X)",
-                          resp.data[1], cmd_body[0]);
+                          resp.data[1], expected);
             throw std::runtime_error(msg);
         }
         return Bytes(resp.data.begin() + 2, resp.data.end());
@@ -303,7 +320,19 @@ std::vector<Bytes> Pn532::list_passive_targets() {
     cmd.push_back(0x4A);
     cmd.push_back(impl_->max_targets);
     cmd.push_back(0x00);  // 106 kbps type A
-    Bytes resp = impl_->command(cmd);
+    Bytes resp;
+    try {
+        resp = impl_->command(cmd);
+    } catch (const std::runtime_error& e) {
+        // The PN532 does not send a response to InListPassiveTarget when no
+        // card is in the field; it stays polling until a card appears or the
+        // command is aborted by the next command.
+        if (std::string(e.what()) == "PN532 response timeout") {
+            impl_->target_active = false;
+            return {};
+        }
+        throw;
+    }
     std::vector<Bytes> uids;
     if (resp.empty()) return uids;
     uint8_t count = resp[0];
