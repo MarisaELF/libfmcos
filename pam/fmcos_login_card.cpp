@@ -35,7 +35,8 @@ void print_usage(std::ostream& out) {
     out << "用法: fmcos-login-card [全局选项] <命令> [命令选项]\n"
            "\n"
            "管理基于 FMCOS INTERNAL AUTHENTICATE 的刷卡登录卡。密钥文件保存在\n"
-           "<用户家目录>/.fmcos-login/key（root:root 0600），读写密钥文件需要 root。\n"
+           "<用户家目录>/.fmcos-login/key（归属目标用户所有，0700/0600）。\n"
+           "目标用户本人可直接运行；root 可代为管理任意用户。\n"
            "\n"
            "全局选项:\n"
            "  -b, --backend <pcsc|pn532>  读卡器后端（默认 pcsc）\n"
@@ -138,15 +139,21 @@ const std::string* option(const ParsedArgs& args, const std::string& key) {
     return it == args.options.end() ? nullptr : &it->second;
 }
 
-bool require_user(const ParsedArgs& args, std::string& user, std::string& home,
-                  std::string& error) {
+bool require_user(const ParsedArgs& args, UserInfo& info, std::string& error) {
     const std::string* u = option(args, "user");
     if (!u || u->empty()) {
         error = "缺少 --user <用户名>";
         return false;
     }
-    user = *u;
-    return user_home_dir(user, home, error);
+    return user_info(*u, info, error);
+}
+
+bool check_manage_permission(const UserInfo& info, std::string& error) {
+    if (geteuid() != 0 && geteuid() != info.uid) {
+        error = "需要 root 或目标用户本人操作 " + info.name + " 的登录卡密钥";
+        return false;
+    }
+    return true;
 }
 
 TransportOptions transport_options(const ParsedArgs& args) {
@@ -165,13 +172,13 @@ std::string aid_or_fid(const LoginCardConfig& cfg) {
 }
 
 int cmd_provision(const ParsedArgs& args, const TransportOptions& transport) {
-    if (geteuid() != 0) {
-        std::cerr << "错误: provision 需要 root 权限（请使用 sudo）\n";
+    std::string error;
+    UserInfo info;
+    if (!require_user(args, info, error)) {
+        std::cerr << "错误: " << error << "\n";
         return 1;
     }
-    std::string error;
-    std::string user, home;
-    if (!require_user(args, user, home, error)) {
+    if (!check_manage_permission(info, error)) {
         std::cerr << "错误: " << error << "\n";
         return 1;
     }
@@ -324,18 +331,18 @@ int cmd_provision(const ParsedArgs& args, const TransportOptions& transport) {
         return 1;
     }
 
-    if (!save_key_file_secure(home, cfg, error)) {
+    if (!save_key_file_for_user(info.home, info.uid, info.gid, cfg, error)) {
         std::cerr << "警告: 已写入卡片，但保存本机密钥文件失败: " << error << "\n";
         std::cout << "key_hex=" << to_hex(cfg.key) << "\n";
         return 1;
     }
 
     std::cout << "success=true\n"
-              << "user=" << user << "\n"
+              << "user=" << info.name << "\n"
               << "key_id=" << to_hex(Bytes{cfg.key_id}, false, true) << "\n"
               << "key_type=" << to_hex(Bytes{cfg.key_type}, false, true) << "\n"
               << aid_or_fid(cfg) << "\n"
-              << "key_file=" << key_file_path_for_home(home) << "\n";
+              << "key_file=" << key_file_path_for_home(info.home) << "\n";
     if (args.show_key) std::cout << "key=" << to_hex(cfg.key) << "\n";
     else std::cout << "key=<hidden; use show --show-key to display>\n";
     return 0;
@@ -343,14 +350,18 @@ int cmd_provision(const ParsedArgs& args, const TransportOptions& transport) {
 
 int cmd_verify(const ParsedArgs& args, const TransportOptions& transport) {
     std::string error;
-    std::string user, home;
-    if (!require_user(args, user, home, error)) {
+    UserInfo info;
+    if (!require_user(args, info, error)) {
+        std::cerr << "错误: " << error << "\n";
+        return 1;
+    }
+    if (!check_manage_permission(info, error)) {
         std::cerr << "错误: " << error << "\n";
         return 1;
     }
     LoginCardConfig cfg;
-    std::string key_file = key_file_path_for_home(home);
-    if (!load_key_file(key_file, cfg, true, error)) {
+    std::string key_file = key_file_path_for_home(info.home);
+    if (!load_key_file(key_file, cfg, info.uid, error)) {
         std::cerr << "错误: " << error << "\n";
         return 1;
     }
@@ -359,7 +370,7 @@ int cmd_verify(const ParsedArgs& args, const TransportOptions& transport) {
         [&](Card& card, std::string& e) -> bool { return verify_login_card(card, cfg, e); },
         error);
     std::cout << "success=" << (ok ? "true" : "false") << "\n"
-              << "user=" << user << "\n"
+              << "user=" << info.name << "\n"
               << "key_id=" << to_hex(Bytes{cfg.key_id}, false, true) << "\n"
               << aid_or_fid(cfg) << "\n";
     if (!ok) std::cout << "error=" << error << "\n";
@@ -368,18 +379,22 @@ int cmd_verify(const ParsedArgs& args, const TransportOptions& transport) {
 
 int cmd_show(const ParsedArgs& args) {
     std::string error;
-    std::string user, home;
-    if (!require_user(args, user, home, error)) {
+    UserInfo info;
+    if (!require_user(args, info, error)) {
+        std::cerr << "错误: " << error << "\n";
+        return 1;
+    }
+    if (!check_manage_permission(info, error)) {
         std::cerr << "错误: " << error << "\n";
         return 1;
     }
     LoginCardConfig cfg;
-    std::string key_file = key_file_path_for_home(home);
-    if (!load_key_file(key_file, cfg, true, error)) {
+    std::string key_file = key_file_path_for_home(info.home);
+    if (!load_key_file(key_file, cfg, info.uid, error)) {
         std::cerr << "错误: " << error << "\n";
         return 1;
     }
-    std::cout << "user=" << user << "\n"
+    std::cout << "user=" << info.name << "\n"
               << "key_file=" << key_file << "\n"
               << "key_id=" << to_hex(Bytes{cfg.key_id}, false, true) << "\n"
               << "key_type=" << to_hex(Bytes{cfg.key_type}, false, true) << "\n"
@@ -396,17 +411,21 @@ int cmd_show(const ParsedArgs& args) {
 
 int cmd_remove(const ParsedArgs& args) {
     std::string error;
-    std::string user, home;
-    if (!require_user(args, user, home, error)) {
+    UserInfo info;
+    if (!require_user(args, info, error)) {
         std::cerr << "错误: " << error << "\n";
         return 1;
     }
-    if (!remove_key_file_secure(home, error)) {
+    if (!check_manage_permission(info, error)) {
         std::cerr << "错误: " << error << "\n";
         return 1;
     }
-    std::cout << "success=true\nuser=" << user << "\nremoved="
-              << key_file_path_for_home(home) << "\n";
+    if (!remove_key_file_for_user(info.home, info.uid, error)) {
+        std::cerr << "错误: " << error << "\n";
+        return 1;
+    }
+    std::cout << "success=true\nuser=" << info.name << "\nremoved="
+              << key_file_path_for_home(info.home) << "\n";
     return 0;
 }
 
@@ -427,7 +446,7 @@ int cmd_list() {
         if (lstat(path.c_str(), &st) != 0) continue;
         LoginCardConfig cfg;
         std::string error;
-        if (!load_key_file(path, cfg, true, error)) {
+        if (!load_key_file(path, cfg, pw->pw_uid, error)) {
             std::cout << name << " key_file=" << path << " error=" << error << "\n";
             continue;
         }

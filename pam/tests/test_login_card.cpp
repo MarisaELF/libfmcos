@@ -88,8 +88,12 @@ void test_key_file_text() {
 }
 
 void test_key_file_io() {
-    char path[] = "/tmp/fmcos_login_key_test_XXXXXX";
-    int fd = mkstemp(path);
+    char dir[] = "/tmp/fmcos_login_key_test_XXXXXX";
+    CHECK(mkdtemp(dir) != nullptr);
+    if (dir[0] == '\0') return;
+    CHECK(chmod(dir, 0700) == 0);
+    std::string path = std::string(dir) + "/key";
+    int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     CHECK(fd >= 0);
     if (fd < 0) return;
     LoginCardConfig cfg = sample_config();
@@ -98,24 +102,53 @@ void test_key_file_io() {
     CHECK(fchmod(fd, 0600) == 0);
     close(fd);
 
+    uid_t me = geteuid();
     LoginCardConfig loaded;
     std::string error;
-    CHECK(load_key_file(path, loaded, false, error));
+    CHECK(load_key_file(path, loaded, me, error));
     CHECK(loaded.key == cfg.key && loaded.key_id == cfg.key_id);
 
-    // Security check rejects group/other-accessible files even if parseable.
-    CHECK(chmod(path, 0644) == 0);
+    // Ownership must match the target user.
     loaded = LoginCardConfig{};
-    CHECK(!load_key_file(path, loaded, true, error));
+    CHECK(!load_key_file(path, loaded, me + 1, error));
+
+    // Security check rejects group/other-accessible files even if parseable.
+    CHECK(chmod(path.c_str(), 0644) == 0);
+    loaded = LoginCardConfig{};
+    CHECK(!load_key_file(path, loaded, me, error));
+    CHECK(chmod(path.c_str(), 0600) == 0);
 
     // Symlink is refused (O_NOFOLLOW).
-    std::string link_path = std::string(path) + ".link";
+    std::string link_path = path + ".link";
     unlink(link_path.c_str());
-    CHECK(symlink(path, link_path.c_str()) == 0);
+    CHECK(symlink(path.c_str(), link_path.c_str()) == 0);
     loaded = LoginCardConfig{};
-    CHECK(!load_key_file(link_path, loaded, false, error));
+    CHECK(!load_key_file(link_path, loaded, me, error));
     unlink(link_path.c_str());
-    unlink(path);
+    unlink(path.c_str());
+    rmdir(dir);
+
+    // Save/load/remove round trip as the current user.
+    char home[] = "/tmp/fmcos_login_home_XXXXXX";
+    CHECK(mkdtemp(home) != nullptr);
+    if (home[0] == '\0') return;
+    CHECK(chmod(home, 0755) == 0);
+    CHECK(save_key_file_for_user(home, me, getegid(), cfg, error));
+    std::string key_path = key_file_path_for_home(home);
+    loaded = LoginCardConfig{};
+    CHECK(load_key_file(key_path, loaded, me, error));
+    CHECK(loaded.key == cfg.key && loaded.key_id == cfg.key_id);
+    struct stat st {};
+    CHECK(stat(key_path.c_str(), &st) == 0);
+    CHECK(st.st_uid == me);
+    CHECK((st.st_mode & 0777) == 0600);
+    struct stat dst {};
+    std::string key_dir = std::string(home) + "/.fmcos-login";
+    CHECK(stat(key_dir.c_str(), &dst) == 0);
+    CHECK((dst.st_mode & 0777) == 0700);
+    CHECK(remove_key_file_for_user(home, me, error));
+    CHECK(access(key_path.c_str(), F_OK) != 0);
+    rmdir(home);
 }
 
 void test_mock_internal_auth() {
@@ -171,6 +204,9 @@ void test_helpers() {
     std::string error;
     CHECK(user_home_dir("root", home, error));
     CHECK(!home.empty() && home[0] == '/');
+    UserInfo info;
+    CHECK(user_info("root", info, error));
+    CHECK(info.uid == 0 && info.gid == 0 && info.home == home);
     CHECK(!user_home_dir("definitely_no_such_user_12345", home, error));
 
     Bytes random;

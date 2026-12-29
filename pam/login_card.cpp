@@ -66,7 +66,8 @@ std::string dirname_of(const std::string& path) {
     return path.substr(0, pos);
 }
 
-bool check_secure_dir(const std::string& dir, std::string& error) {
+bool check_secure_dir(const std::string& dir, uid_t expected_owner,
+                      bool allow_legacy_root, std::string& error) {
     struct stat st {};
     if (lstat(dir.c_str(), &st) != 0) {
         error = "无法读取密钥目录 " + dir + ": " + std::strerror(errno);
@@ -76,8 +77,11 @@ bool check_secure_dir(const std::string& dir, std::string& error) {
         error = "密钥父路径不是目录: " + dir;
         return false;
     }
-    if (st.st_uid != 0) {
-        error = "密钥目录必须属于 root: " + dir;
+    bool owner_ok = (st.st_uid == expected_owner) ||
+                    (allow_legacy_root && st.st_uid == 0);
+    if (!owner_ok) {
+        error = "密钥目录不属于目标用户 (uid " + std::to_string(expected_owner) +
+                "): " + dir;
         return false;
     }
     if ((st.st_mode & 0077) != 0) {
@@ -85,6 +89,21 @@ bool check_secure_dir(const std::string& dir, std::string& error) {
         return false;
     }
     return true;
+}
+
+bool error_means_no_card(const std::string& message) {
+    static const char* const tokens[] = {
+        "SCARD_E_NO_SMARTCARD",
+        "SCARD_W_REMOVED_CARD",
+        "SCARD_E_UNKNOWN_CARD",
+        "SCARD_E_NOT_READY",
+        "no ISO14443A card present",
+        "PN532 未检测到卡片",
+    };
+    for (const char* token : tokens) {
+        if (message.find(token) != std::string::npos) return true;
+    }
+    return false;
 }
 
 bool write_all_fd(int fd, const std::string& data, std::string& error) {
@@ -115,7 +134,7 @@ std::string key_file_path_for_home(const std::string& home) {
     return home + "/.fmcos-login/key";
 }
 
-bool user_home_dir(const std::string& user, std::string& home, std::string& error) {
+bool user_info(const std::string& user, UserInfo& info, std::string& error) {
     if (user.empty()) {
         error = "用户名为空";
         return false;
@@ -130,7 +149,17 @@ bool user_home_dir(const std::string& user, std::string& home, std::string& erro
         error = "用户没有家目录: " + user;
         return false;
     }
-    home = pw->pw_dir;
+    info.name = user;
+    info.home = pw->pw_dir;
+    info.uid = pw->pw_uid;
+    info.gid = pw->pw_gid;
+    return true;
+}
+
+bool user_home_dir(const std::string& user, std::string& home, std::string& error) {
+    UserInfo info;
+    if (!user_info(user, info, error)) return false;
+    home = info.home;
     return true;
 }
 
@@ -157,7 +186,7 @@ bool validate_config(const LoginCardConfig& cfg, std::string& error) {
 std::string serialize_key_file(const LoginCardConfig& cfg) {
     std::ostringstream out;
     out << "# fmcos login card key file (version=1)\n"
-        << "# 由 fmcos-login-card 管理；必须由 root 所有且权限为 0600。\n"
+        << "# 由 fmcos-login-card 管理；归属目标用户所有且权限为 0600。\n"
         << "version=1\n"
         << "key_id=" << fmcos::to_hex(fmcos::Bytes{cfg.key_id}, false, true) << "\n"
         << "key_type=" << fmcos::to_hex(fmcos::Bytes{cfg.key_type}, false, true) << "\n"
@@ -266,7 +295,7 @@ bool parse_key_file(const std::string& text, LoginCardConfig& cfg, std::string& 
 }
 
 bool load_key_file(const std::string& path, LoginCardConfig& cfg,
-                   bool require_root_owned, std::string& error) {
+                   uid_t expected_owner, std::string& error) {
     int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         error = "无法打开密钥文件 " + path + ": " + std::strerror(errno);
@@ -288,17 +317,16 @@ bool load_key_file(const std::string& path, LoginCardConfig& cfg,
         close(fd);
         return false;
     }
-    if (require_root_owned) {
-        if (st.st_uid != 0) {
-            error = "密钥文件必须属于 root: " + path;
-            close(fd);
-            return false;
-        }
-        if ((st.st_mode & 0077) != 0) {
-            error = "密钥文件权限过宽（要求 0600）: " + path;
-            close(fd);
-            return false;
-        }
+    if (st.st_uid != expected_owner) {
+        error = "密钥文件必须属于目标用户 (uid " +
+                std::to_string(expected_owner) + "): " + path;
+        close(fd);
+        return false;
+    }
+    if ((st.st_mode & 0077) != 0) {
+        error = "密钥文件权限过宽（要求 0600）: " + path;
+        close(fd);
+        return false;
     }
     std::string content;
     char buf[512];
@@ -319,16 +347,15 @@ bool load_key_file(const std::string& path, LoginCardConfig& cfg,
         }
     }
     close(fd);
-    if (require_root_owned) {
-        if (!check_secure_dir(dirname_of(path), error)) return false;
-    }
+    if (!check_secure_dir(dirname_of(path), expected_owner, false, error)) return false;
     return parse_key_file(content, cfg, error);
 }
 
-bool save_key_file_secure(const std::string& home, const LoginCardConfig& cfg,
-                          std::string& error) {
-    if (geteuid() != 0) {
-        error = "保存登录卡密钥需要 root 权限（请使用 sudo）";
+bool save_key_file_for_user(const std::string& home, uid_t uid, gid_t gid,
+                            const LoginCardConfig& cfg, std::string& error) {
+    bool is_root = (geteuid() == 0);
+    if (!is_root && geteuid() != uid) {
+        error = "保存该用户的登录卡密钥需要 root 或目标用户本人";
         return false;
     }
     if (!validate_config(cfg, error)) return false;
@@ -346,9 +373,22 @@ bool save_key_file_secure(const std::string& home, const LoginCardConfig& cfg,
             error = "登录密钥目录路径不是目录: " + dir;
             return false;
         }
-        if (st.st_uid != 0) {
-            error = "已有登录密钥目录不属于 root，拒绝使用: " + dir;
-            return false;
+        if (st.st_uid != uid) {
+            if (is_root && st.st_uid == 0) {
+                // 兼容旧版本的 root 所有目录：迁移为目标用户所有。
+                if (chown(dir.c_str(), uid, gid) != 0) {
+                    error = std::string("无法设置密钥目录所有者: ") + std::strerror(errno);
+                    return false;
+                }
+            } else {
+                error = "已有登录密钥目录不属于目标用户，拒绝使用: " + dir;
+                return false;
+            }
+        } else if (is_root && st.st_gid != gid) {
+            if (chown(dir.c_str(), uid, gid) != 0) {
+                error = std::string("无法设置密钥目录所有者: ") + std::strerror(errno);
+                return false;
+            }
         }
         if (chmod(dir.c_str(), 0700) != 0) {
             error = std::string("无法设置密钥目录权限: ") + std::strerror(errno);
@@ -359,7 +399,7 @@ bool save_key_file_secure(const std::string& home, const LoginCardConfig& cfg,
             error = "无法创建密钥目录 " + dir + ": " + std::strerror(errno);
             return false;
         }
-        if (chown(dir.c_str(), 0, 0) != 0) {
+        if (is_root && chown(dir.c_str(), uid, gid) != 0) {
             error = std::string("无法设置密钥目录所有者: ") + std::strerror(errno);
             return false;
         }
@@ -382,13 +422,20 @@ bool save_key_file_secure(const std::string& home, const LoginCardConfig& cfg,
         return false;
     }
     bool ok = write_all_fd(fd, content, error);
-    if (ok && fchown(fd, 0, 0) != 0) {
+    if (ok && is_root && fchown(fd, uid, gid) != 0) {
         error = std::string("无法设置密钥文件所有者: ") + std::strerror(errno);
         ok = false;
     }
     if (ok && fchmod(fd, 0600) != 0) {
         error = std::string("无法设置密钥文件权限: ") + std::strerror(errno);
         ok = false;
+    }
+    if (ok && !is_root) {
+        struct stat fst {};
+        if (fstat(fd, &fst) != 0 || fst.st_uid != uid) {
+            error = "临时密钥文件所有者不是目标用户";
+            ok = false;
+        }
     }
     if (ok && fsync(fd) != 0) {
         error = std::string("同步密钥文件失败: ") + std::strerror(errno);
@@ -415,9 +462,10 @@ bool save_key_file_secure(const std::string& home, const LoginCardConfig& cfg,
     return true;
 }
 
-bool remove_key_file_secure(const std::string& home, std::string& error) {
-    if (geteuid() != 0) {
-        error = "删除登录卡密钥需要 root 权限（请使用 sudo）";
+bool remove_key_file_for_user(const std::string& home, uid_t uid, std::string& error) {
+    bool is_root = (geteuid() == 0);
+    if (!is_root && geteuid() != uid) {
+        error = "删除该用户的登录卡密钥需要 root 或目标用户本人";
         return false;
     }
     if (home.empty() || home[0] != '/') {
@@ -427,7 +475,7 @@ bool remove_key_file_secure(const std::string& home, std::string& error) {
     std::string dir = home;
     if (dir.back() == '/') dir += ".fmcos-login";
     else dir += "/.fmcos-login";
-    if (!check_secure_dir(dir, error)) return false;
+    if (!check_secure_dir(dir, uid, is_root, error)) return false;
     std::string target = dir + "/key";
     struct stat st {};
     if (lstat(target.c_str(), &st) != 0) {
@@ -438,8 +486,12 @@ bool remove_key_file_secure(const std::string& home, std::string& error) {
         }
         return false;
     }
-    if (!S_ISREG(st.st_mode) || st.st_uid != 0) {
-        error = "密钥文件不是 root 所有的普通文件，拒绝删除: " + target;
+    if (!S_ISREG(st.st_mode)) {
+        error = "密钥文件不是普通文件，拒绝删除: " + target;
+        return false;
+    }
+    if (st.st_uid != uid && !(is_root && st.st_uid == 0)) {
+        error = "密钥文件不属于目标用户，拒绝删除: " + target;
         return false;
     }
     if (unlink(target.c_str()) != 0) {
@@ -540,38 +592,65 @@ bool verify_login_card(fmcos::Card& card, const LoginCardConfig& cfg, std::strin
     return verify_login_challenge(card, cfg, challenge, error);
 }
 
-bool with_card_transport(const TransportOptions& options,
-                         const std::function<bool(fmcos::Card&, std::string&)>& fn,
-                         std::string& error) {
+TransportOutcome with_card_transport_ex(
+    const TransportOptions& options,
+    const std::function<bool(fmcos::Card&, std::string&)>& fn,
+    std::string& error) {
+    error.clear();
     try {
         if (options.backend == "pcsc") {
             fmcos::Pcsc pcsc;
-            pcsc.connect(options.reader);
-            fmcos::Card card(pcsc.transport());
-            return fn(card, error);
+            try {
+                pcsc.connect(options.reader);
+            } catch (const std::exception& e) {
+                error = e.what();
+                return error_means_no_card(error) ? TransportOutcome::NoCard
+                                                  : TransportOutcome::Error;
+            }
+            try {
+                fmcos::Card card(pcsc.transport());
+                return fn(card, error) ? TransportOutcome::Success
+                                       : TransportOutcome::Error;
+            } catch (const std::exception& e) {
+                error = e.what();
+                return error_means_no_card(error) ? TransportOutcome::NoCard
+                                                  : TransportOutcome::Error;
+            }
         }
         if (options.backend == "pn532") {
             fmcos::Pn532 pn532;
             fmcos::Pn532::Options opt;
             opt.device = options.device;
-            pn532.open(opt);
-            pn532.sam_configuration();
-            auto targets = pn532.list_passive_targets();
-            if (targets.empty()) {
-                error = "PN532 未检测到卡片";
-                return false;
+            try {
+                pn532.open(opt);
+                pn532.sam_configuration();
+                auto targets = pn532.list_passive_targets();
+                if (targets.empty()) {
+                    error = "PN532 未检测到卡片";
+                    return TransportOutcome::NoCard;
+                }
+                fmcos::Card card(pn532.transport());
+                bool ok = fn(card, error);
+                pn532.release();
+                return ok ? TransportOutcome::Success : TransportOutcome::Error;
+            } catch (const std::exception& e) {
+                error = e.what();
+                return error_means_no_card(error) ? TransportOutcome::NoCard
+                                                  : TransportOutcome::Error;
             }
-            fmcos::Card card(pn532.transport());
-            bool ok = fn(card, error);
-            pn532.release();
-            return ok;
         }
         error = "未知传输后端: " + options.backend + "（支持 pcsc/pn532）";
-        return false;
+        return TransportOutcome::Error;
     } catch (const std::exception& e) {
         error = e.what();
-        return false;
+        return TransportOutcome::Error;
     }
+}
+
+bool with_card_transport(const TransportOptions& options,
+                         const std::function<bool(fmcos::Card&, std::string&)>& fn,
+                         std::string& error) {
+    return with_card_transport_ex(options, fn, error) == TransportOutcome::Success;
 }
 
 }  // namespace fmcos_login
