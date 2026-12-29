@@ -102,15 +102,28 @@ struct VerifyPinResponse : CommandResponse {};
 
 struct EraseDfResponse : CommandResponse {};
 
-/** Decoded WRITE KEY record (manual 7.12.3). */
+/**
+ * Decoded WRITE KEY record (manual 7.12.3).
+ *
+ * The payload after type/usage/change depends on the key type:
+ * - 30/31/32/34/35/3C/3D/3E/3F (CASE1 symmetric keys):
+ *   key_version, algorithm_id, key
+ * - 39/3A/36/37/38 (auth/PIN/line/unlock/reload keys):
+ *   next_state, error_counter, key
+ */
 struct KeyRecord {
     uint8_t type = 0x39;          // byte 0: key type (may set 0x40/0x80 protection bits)
     uint8_t usage_rights = 0xF0;  // byte 1
     uint8_t change_rights = 0xFF; // byte 2
-    uint8_t next_state = 0xFF;    // byte 3: post-auth security state
-    uint8_t error_counter = 0x33; // byte 4 (high nibble max, low nibble left)
+    uint8_t next_state = 0xFF;    // byte 3 for non-CASE1 keys: post-auth security state
+    uint8_t error_counter = 0x33; // byte 4 for non-CASE1 keys: max << 4 | remaining
+    uint8_t key_version = 0x01;   // byte 3 for CASE1 keys: key version number
+    uint8_t algorithm_id = 0x01;  // byte 4 for CASE1 keys: algorithm identifier
     Bytes key;                    // remaining bytes
 };
+
+/** True for manual CASE1 key types that encode version/algorithm instead of state/counter. */
+bool is_version_algorithm_key_type(uint8_t type);
 
 Bytes encode_key_record(const KeyRecord& record);
 

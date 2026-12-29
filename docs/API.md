@@ -277,9 +277,16 @@ struct LineProtection {
 | `type` | `0x39` | 密钥类型字节（可含 `0x40/0x80` 保护位） |
 | `usage_rights` | `0xF0` | 使用权限 |
 | `change_rights` | `0xFF` | 修改权限 |
-| `next_state` | `0xFF` | 外部认证成功后的安全状态（后续状态） |
-| `error_counter` | `0x33` | 高半字节为最大次数，低半字节为剩余次数 |
+| `next_state` | `0xFF` | 非 CASE1 密钥 byte3：外部认证成功后的安全状态（后续状态） |
+| `error_counter` | `0x33` | 非 CASE1 密钥 byte4：高半字节为最大次数，低半字节为剩余次数 |
+| `key_version` | `0x01` | CASE1 对称密钥 byte3：密钥版本号 |
+| `algorithm_id` | `0x01` | CASE1 对称密钥 byte4：算法标识 |
 | `key` | 空 | 密钥内容 |
+
+CASE1 对称密钥类型（`30/31/32/34/35/3C/3D/3E/3F`，可通过
+`is_version_algorithm_key_type()` 判断）的线上编码为
+`type usage change key_version algorithm_id key`；其余类型（`39` 外部认证、
+`3A` PIN、`37/36/38` 等）为 `type usage change next_state error_counter key`。
 
 创建文件的便捷函数与 control info 构造：
 
@@ -395,19 +402,25 @@ ExternalAuthResult r = external_authenticate_with_key(card, key_id, key, challen
 
 | 高层函数 | 请求结构 | 结果结构 |
 | --- | --- | --- |
-| `perform_load_transaction` | `LoadTransactionRequest`: `wallet`、`key_id`、`amount`、`terminal_id`、`host_date`、`host_time`、`key`、`verify_card_mac1` | `LoadTransactionResult`: `init`、`process_key`、`calculated_mac1`、`mac1_verified`、`mac2`、`credit` |
-| `perform_purchase_transaction` | `PurchaseTransactionRequest`: `wallet`、`key_id`、`amount`、`terminal_id`、`terminal_txn_seq`、`terminal_date`、`terminal_time`、`key`、`verify_card_mac2` | `PurchaseTransactionResult`: `init`、`process_key`、`mac1`、`debit`、`calculated_mac2`、`mac2_verified` |
-| `perform_capp_purchase_transaction` | `CappPurchaseTransactionRequest`: `key_id`、`amount`、`terminal_id`、`terminal_txn_seq`、`terminal_date`、`terminal_time`、`key`、`cache_updates`（`CappCacheUpdate{p1, short_file_id, mode, data, protection}`）、`verify_card_mac2` | `CappPurchaseTransactionResult`: `init`、`process_key`、`mac1`、`cache_responses`、`debit`、`calculated_mac2`、`mac2_verified` |
-| `perform_unload_transaction` | `UnloadTransactionRequest`: `wallet`、`key_id`、`amount`、`terminal_id`、`host_date`、`host_time`、`key`、`verify_card_mac1` | `UnloadTransactionResult`: `init`、`process_key`、`calculated_mac1`、`mac1_verified`、`mac2`、`credit`（含 `mac3`）、`calculated_mac3`、`mac3_verified` |
-| `perform_cash_withdraw_transaction` | `CashWithdrawTransactionRequest`: `key_id`、`amount`、`terminal_id`、`terminal_txn_seq`、`terminal_date`、`terminal_time`、`key`、`verify_card_mac2` | `CashWithdrawTransactionResult`: `init`、`process_key`、`mac1`、`debit`、`calculated_mac2`、`mac2_verified` |
-| `perform_update_overdraw_transaction` | `UpdateOverdrawTransactionRequest`: `key_id`、`new_overdraft_limit`、`terminal_id`、`host_date`、`host_time`、`key`、`verify_card_mac1` | `UpdateOverdrawTransactionResult`: `init`、`process_key`、`calculated_mac1`、`mac1_verified`、`mac2`、`update` |
-| `perform_grey_lock_transaction` | `GreyLockTransactionRequest`: `wallet`、`key_id`、`terminal_id`、`terminal_txn_seq`、`terminal_random`、`date`、`time`、`grey_key` | `GreyLockTransactionResult`: `init`、`temp_key`、`process_key`、`mac1`、`lock`（含 `gtac`、`mac2`） |
+| `perform_load_transaction` | `LoadTransactionRequest`: `wallet`、`key_id`、`amount`、`terminal_id`、`host_date`、`host_time`、`key`、`verify_card_mac1`、可选 `pin_key_id`/`pin` | `LoadTransactionResult`: `init`、`process_key`、`calculated_mac1`、`mac1_verified`、`mac2`、`credit` |
+| `perform_purchase_transaction` | `PurchaseTransactionRequest`: `wallet`、`key_id`、`amount`、`terminal_id`、`terminal_txn_seq`、`terminal_date`、`terminal_time`、`key`、`verify_card_mac2`、可选 `pin_key_id`/`pin` | `PurchaseTransactionResult`: `init`、`process_key`、`mac1`、`debit`、`calculated_mac2`、`mac2_verified` |
+| `perform_capp_purchase_transaction` | `CappPurchaseTransactionRequest`: `key_id`、`amount`、`terminal_id`、`terminal_txn_seq`、`terminal_date`、`terminal_time`、`key`、`cache_updates`（`CappCacheUpdate{p1, short_file_id, mode, data, protection}`）、`verify_card_mac2`、可选 `pin_key_id`/`pin` | `CappPurchaseTransactionResult`: `init`、`process_key`、`mac1`、`cache_responses`、`debit`、`calculated_mac2`、`mac2_verified` |
+| `perform_unload_transaction` | `UnloadTransactionRequest`: `wallet`、`key_id`、`amount`、`terminal_id`、`host_date`、`host_time`、`key`、`verify_card_mac1`、可选 `pin_key_id`/`pin` | `UnloadTransactionResult`: `init`、`process_key`、`calculated_mac1`、`mac1_verified`、`mac2`、`credit`（含 `mac3`）、`calculated_mac3`、`mac3_verified` |
+| `perform_cash_withdraw_transaction` | `CashWithdrawTransactionRequest`: `key_id`、`amount`、`terminal_id`、`terminal_txn_seq`、`terminal_date`、`terminal_time`、`key`、`verify_card_mac2`、可选 `pin_key_id`/`pin` | `CashWithdrawTransactionResult`: `init`、`process_key`、`mac1`、`debit`、`calculated_mac2`、`mac2_verified` |
+| `perform_update_overdraw_transaction` | `UpdateOverdrawTransactionRequest`: `key_id`、`new_overdraft_limit`、`terminal_id`、`host_date`、`host_time`、`key`、`verify_card_mac1`、可选 `pin_key_id`/`pin` | `UpdateOverdrawTransactionResult`: `init`、`process_key`、`calculated_mac1`、`mac1_verified`、`mac2`、`update` |
+| `perform_grey_lock_transaction` | `GreyLockTransactionRequest`: `wallet`、`key_id`、`terminal_id`、`terminal_txn_seq`、`terminal_random`、`date`、`time`、`grey_key`、可选 `pin_key_id`/`pin` | `GreyLockTransactionResult`: `init`、`temp_key`、`process_key`、`mac1`、`lock`（含 `gtac`、`mac2`） |
 | `perform_debit_for_unlock` | `(card, GreyLockTransactionResult&, wallet, DebitForUnlockRequest{amount, offline_txn_seq, terminal_id, terminal_txn_seq, date, time})` | `GreyUnlockDebitResult`: `gmac`、`debit` |
 | `initialize_for_grey_unlock` + `grey_unlock` | 高层由调用者组合，也可直接使用低层命令 | 两个命令响应分别返回 |
 
 流程中卡返回的 MAC 会用请求中的密钥/过程密钥重新计算校验；`verify_*` 设为 `false` 可跳过
 校验。任何一步 SW 非 `9000` 时 `success=false` 并填写 `error` 描述。所有密钥长度、终端编号
 和日期长度在发命令前会做检查，非法参数抛 `std::invalid_argument`。
+
+若请求的 `pin` 非空，高层交易函数会先执行 `VERIFY PIN(pin_key_id, pin)`，再发送交易初始化
+命令。真机 FMCOS 卡的 ED/EP 交易通常要求已选择应用并处于合适的 PIN 验证安全状态：未验证
+PIN 时 `INITIALIZE FOR LOAD` 可能返回 `6982`（不满足安全状态）或 `6985`（使用条件不满足）。
+此外，钱包文件必须在控制信息 BYTE7 中指定与交易明细文件匹配的 SFI，且应用下需存在对应
+的循环记录文件；否则 `INITIALIZE FOR LOAD` 也可能返回 `6985`。
 
 ### 5.4 目录枚举扫描
 
@@ -514,7 +527,7 @@ JSON 字段：
 | `appendrecord <data-hex> [short-fid]` | APPEND RECORD |
 | `verifypin <key-id> <pin>` | VERIFY PIN；PIN 以 `hex:...` 开头可输入十六进制 |
 | `erase` | ERASE DF |
-| `writekey <add\|update> <key-id> <key-type> <key-hex> [usage] [change] [next] [errcnt]` | WRITE KEY；`writekey raw <p1> <key-id> <data-hex>` 为原始数据 |
+| `writekey <add\|update> <key-id> <key-type> <key-hex> [usage] [change] [next\|version] [errcnt\|algo]` | WRITE KEY；`30/31/32/34/35/3C-3F` 第 7/8 参数为密钥版本号/算法标识；`writekey raw <p1> <key-id> <data-hex>` 为原始数据 |
 | `createdf <fid> <space> <name-or-hex:name> [...]` | CREATE FILE DF |
 | `createbin <fid> <space> [read-perm] [write-perm] [flags]` | CREATE FILE 二进制 |
 | `createrec <fid> <fixed\|var\|cyclic> <count> <length> [...]` | CREATE FILE 记录 |
@@ -526,18 +539,18 @@ JSON 字段：
 | `pinunblock auto <key-id> <new-pin> <line-key-hex>` | PIN UNBLOCK（自动加密 + MAC） |
 | `reloadpin <key-id> <new-pin> <reload-key-hex>` | RELOAD PIN（自动 MAC） |
 | `changepin <key-id> <old-pin> <new-pin>` | CHANGE PIN |
-| `load <ed\|ep> <key-id> <key-hex> <amount> <terminal-hex> [host-date] [host-time]` | 圈存完整流程 |
-| `purchase <ed\|ep> ... <txn-seq> [date] [time]` | 消费完整流程 |
-| `capp <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date] [time] [p1:sfi:data-hex ...]` | 复合消费流程；缓存更新可用 `r:p1:sfi:data` 表示按记录号 |
-| `unload <ed\|ep> ...` | 圈提完整流程 |
-| `cash <key-id> ... <txn-seq> [date] [time]` | 取现完整流程 |
-| `updoverdraw <key-id> <key-hex> <new-limit> <terminal-hex> [date] [time]` | 修改透支限额 |
-| `greylock <ed\|ep> <key-id> <grey-key> <terminal-hex> <txn-seq> <random4> [date] [time]` | 灰锁流程并保存过程密钥 |
+| `load <ed\|ep> <key-id> <key-hex> <amount> <terminal-hex> [host-date\|-] [host-time\|-] [--pin <pin-key-id> <pin>]` | 圈存完整流程 |
+| `purchase <ed\|ep> ... <txn-seq> [date\|-] [time\|-] [--pin <pin-key-id> <pin>]` | 消费完整流程 |
+| `capp <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date\|-] [time\|-] [p1:sfi:data-hex ...] [--pin <pin-key-id> <pin>]` | 复合消费流程；缓存更新可用 `r:p1:sfi:data` 表示按记录号 |
+| `unload <ed\|ep> ... [--pin <pin-key-id> <pin>]` | 圈提完整流程 |
+| `cash <key-id> ... <txn-seq> [date\|-] [time\|-] [--pin <pin-key-id> <pin>]` | 取现完整流程 |
+| `updoverdraw <key-id> <key-hex> <new-limit> <terminal-hex> [date\|-] [time\|-] [--pin <pin-key-id> <pin>]` | 修改透支限额 |
+| `greylock <ed\|ep> <key-id> <grey-key> <terminal-hex> <txn-seq> <random4> [date\|-] [time\|-] [--pin <pin-key-id> <pin>]` | 灰锁流程并保存过程密钥 |
 | `debitunlock <amount> <offline-seq> <terminal-hex> <txn-seq> [date] [time]` | 解扣（使用上次 `greylock` 的过程密钥） |
 | `greyunlock <ed\|ep> <key-id> <terminal-hex> <amount> <mac2> [date] [time]` | 灰锁解扣初始化 + GREY UNLOCK |
 | `balance [ed\|ep]` | GET BALANCE 并解析金额 |
 | `getprove <txn-type> <txn-seq>` | GET TRANSACTION PROVE |
-| `initload` / `creditload` / `initpurchase` / `debit` / `initcapp` / `initunload` / `creditunload` / `initcash` / `initupdate` / `updateoverdraw` / `initgrey` / `initgreyunlock` | 低层交易命令，供脚本分步调试 |
+| `initload` / `creditload` / `initpurchase` / `debit` / `initcapp` / `initunload` / `creditunload` / `initcash` / `initupdate` / `updateoverdraw` / `initgrey` / `initgreyunlock` | 低层交易命令，供脚本分步调试；`initload` 等初始化命令支持 `--pin <pin-key-id> <pin>` |
 | `getresponse <le>` | GET RESPONSE |
 | `unblock` / `pull` / `charge <p1> <p2> [data-hex] [le]` | 原始命令封装 |
 | `scan [--start-fid FID \| --start-name ASCII \| --start-name-hex HEX] [--recursive\|--no-recursive] [--depth N] [--fids A,B,...] [--fid-range BEGIN-END]` | 枚举扫描并输出 JSON |

@@ -85,6 +85,10 @@ struct LoadTransactionRequest {
     Bytes host_time;           // 3 bytes (packed BCD HHMMSS, see bcd_time)
     Bytes key;                 // load key, 8/16/24 bytes
     bool verify_card_mac1 = true;
+    // Optional: if pin is non-empty, VERIFY PIN is issued before INITIALIZE FOR LOAD.
+    // Some FMCOS cards require PIN verification for ED/EP load transactions.
+    uint8_t pin_key_id = 0;
+    Bytes pin;
 };
 
 struct LoadTransactionResult {
@@ -110,6 +114,8 @@ struct PurchaseTransactionRequest {
     Bytes terminal_time;        // 3 bytes
     Bytes key;                  // purchase key, 8/16/24 bytes
     bool verify_card_mac2 = true;
+    uint8_t pin_key_id = 0;     // optional PIN verified before INITIALIZE FOR PURCHASE
+    Bytes pin;
 };
 
 struct PurchaseTransactionResult {
@@ -144,6 +150,8 @@ struct CappPurchaseTransactionRequest {
     Bytes key;
     std::vector<CappCacheUpdate> cache_updates;
     bool verify_card_mac2 = true;
+    uint8_t pin_key_id = 0;     // optional PIN verified before INITIALIZE FOR CAPP PURCHASE
+    Bytes pin;
 };
 
 struct CappPurchaseTransactionResult {
@@ -170,6 +178,8 @@ struct UnloadTransactionRequest {
     Bytes host_time;
     Bytes key;
     bool verify_card_mac1 = true;
+    uint8_t pin_key_id = 0;     // optional PIN verified before INITIALIZE FOR UNLOAD
+    Bytes pin;
 };
 
 struct UnloadTransactionResult {
@@ -197,6 +207,8 @@ struct CashWithdrawTransactionRequest {
     Bytes terminal_time;
     Bytes key;
     bool verify_card_mac2 = true;
+    uint8_t pin_key_id = 0;     // optional PIN verified before INITIALIZE FOR CASH WITHDRAW
+    Bytes pin;
 };
 
 struct CashWithdrawTransactionResult {
@@ -221,6 +233,8 @@ struct UpdateOverdrawTransactionRequest {
     Bytes host_time;
     Bytes key;
     bool verify_card_mac1 = true;
+    uint8_t pin_key_id = 0;     // optional PIN verified before INITIALIZE FOR UPDATE
+    Bytes pin;
 };
 
 struct UpdateOverdrawTransactionResult {
@@ -246,6 +260,8 @@ struct GreyLockTransactionRequest {
     Bytes date;             // 4 bytes
     Bytes time;             // 3 bytes
     Bytes grey_key;         // grey-lock key
+    uint8_t pin_key_id = 0; // optional PIN verified before INITIALIZE FOR GREY LOCK
+    Bytes pin;
 };
 
 struct GreyLockTransactionResult {

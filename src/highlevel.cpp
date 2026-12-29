@@ -23,6 +23,20 @@ Bytes concat(std::initializer_list<Bytes> parts) {
     return out;
 }
 
+bool verify_pin_if_requested(Card& card, uint8_t pin_key_id, const Bytes& pin,
+                             std::string& error) {
+    if (pin.empty()) return true;
+    auto r = verify_pin(card, pin_key_id, pin);
+    if (!r.ok()) {
+        error = "VERIFY PIN failed: " + status_word_name(r.sw());
+        if (r.verify_failed()) {
+            error += " (remaining tries: " + std::to_string(r.remaining_tries()) + ")";
+        }
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -196,6 +210,9 @@ Bytes calc_debit_for_unlock_gmac(const Bytes& process_key, uint32_t amount) {
 LoadTransactionResult perform_load_transaction(Card& card, const LoadTransactionRequest& request) {
     require_key(request.key);
     LoadTransactionResult result;
+    if (!verify_pin_if_requested(card, request.pin_key_id, request.pin, result.error)) {
+        return result;
+    }
     result.init = initialize_for_load(card, request.wallet, request.key_id, request.amount,
                                       request.terminal_id);
     if (!result.init.ok()) {
@@ -231,6 +248,9 @@ PurchaseTransactionResult perform_purchase_transaction(Card& card,
                                                        const PurchaseTransactionRequest& request) {
     require_key(request.key);
     PurchaseTransactionResult result;
+    if (!verify_pin_if_requested(card, request.pin_key_id, request.pin, result.error)) {
+        return result;
+    }
     result.init = initialize_for_purchase(card, request.wallet, request.key_id, request.amount,
                                           request.terminal_id);
     if (!result.init.ok()) {
@@ -267,6 +287,9 @@ CappPurchaseTransactionResult perform_capp_purchase_transaction(
     Card& card, const CappPurchaseTransactionRequest& request) {
     require_key(request.key);
     CappPurchaseTransactionResult result;
+    if (!verify_pin_if_requested(card, request.pin_key_id, request.pin, result.error)) {
+        return result;
+    }
     result.init = initialize_for_capp_purchase(card, request.key_id, request.amount,
                                                request.terminal_id);
     if (!result.init.ok()) {
@@ -311,6 +334,9 @@ UnloadTransactionResult perform_unload_transaction(Card& card,
                                                    const UnloadTransactionRequest& request) {
     require_key(request.key);
     UnloadTransactionResult result;
+    if (!verify_pin_if_requested(card, request.pin_key_id, request.pin, result.error)) {
+        return result;
+    }
     result.init = initialize_for_unload(card, request.key_id, request.amount, request.terminal_id,
                                         request.wallet);
     if (!result.init.ok()) {
@@ -353,6 +379,9 @@ CashWithdrawTransactionResult perform_cash_withdraw_transaction(
     Card& card, const CashWithdrawTransactionRequest& request) {
     require_key(request.key);
     CashWithdrawTransactionResult result;
+    if (!verify_pin_if_requested(card, request.pin_key_id, request.pin, result.error)) {
+        return result;
+    }
     result.init = initialize_for_cash_withdraw(card, request.key_id, request.amount,
                                                request.terminal_id);
     if (!result.init.ok()) {
@@ -389,6 +418,9 @@ UpdateOverdrawTransactionResult perform_update_overdraw_transaction(
     Card& card, const UpdateOverdrawTransactionRequest& request) {
     require_key(request.key);
     UpdateOverdrawTransactionResult result;
+    if (!verify_pin_if_requested(card, request.pin_key_id, request.pin, result.error)) {
+        return result;
+    }
     result.init = initialize_for_update(card, request.key_id, request.terminal_id);
     if (!result.init.ok()) {
         result.error = "INITIALIZE FOR UPDATE failed: " + status_word_name(result.init.sw());
@@ -425,6 +457,9 @@ GreyLockTransactionResult perform_grey_lock_transaction(Card& card,
                                                         const GreyLockTransactionRequest& request) {
     require_key(request.grey_key);
     GreyLockTransactionResult result;
+    if (!verify_pin_if_requested(card, request.pin_key_id, request.pin, result.error)) {
+        return result;
+    }
     result.init = initialize_for_grey_lock(card, request.wallet, request.key_id,
                                            request.terminal_id);
     if (!result.init.ok()) {

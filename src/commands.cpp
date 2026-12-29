@@ -352,14 +352,36 @@ EraseDfResponse erase_df(Card& card) {
     return r;
 }
 
+bool is_version_algorithm_key_type(uint8_t type) {
+    switch (static_cast<uint8_t>(type & 0x3F)) {
+        case 0x30:  // internal DES encrypt key
+        case 0x31:  // internal DES decrypt key
+        case 0x32:  // internal DES MAC key
+        case 0x34:  // internal key
+        case 0x35:  // reserved/internal
+        case 0x3C:  // update overdraw key
+        case 0x3D:  // unload key
+        case 0x3E:  // purchase key
+        case 0x3F:  // load key
+            return true;
+        default:
+            return false;
+    }
+}
+
 Bytes encode_key_record(const KeyRecord& record) {
     Bytes out;
     out.reserve(5 + record.key.size());
     out.push_back(record.type);
     out.push_back(record.usage_rights);
     out.push_back(record.change_rights);
-    out.push_back(record.next_state);
-    out.push_back(record.error_counter);
+    if (is_version_algorithm_key_type(record.type)) {
+        out.push_back(record.key_version);
+        out.push_back(record.algorithm_id);
+    } else {
+        out.push_back(record.next_state);
+        out.push_back(record.error_counter);
+    }
     out.insert(out.end(), record.key.begin(), record.key.end());
     return out;
 }

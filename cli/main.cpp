@@ -165,6 +165,33 @@ Bytes parse_pin(const std::string& s) {
     return string_to_bytes(s);
 }
 
+// Remove an optional "--pin <pin-key-id> <pin>" option from a command's arguments.
+// Returns true and fills key_id/pin when present.
+bool take_pin_option(std::vector<std::string>& args, uint8_t& key_id, Bytes& pin) {
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--pin") {
+            if (i + 2 >= args.size()) {
+                throw UsageError("--pin 需要 <pin-key-id> <pin>");
+            }
+            key_id = parse_hex_u8(args[i + 1], "PIN key id");
+            pin = parse_pin(args[i + 2]);
+            args.erase(args.begin() + static_cast<long>(i),
+                       args.begin() + static_cast<long>(i + 3));
+            return true;
+        }
+    }
+    return false;
+}
+
+// Assign optional PIN fields copied from a stripped --pin option.
+template <typename Request>
+void apply_pin_option(Request& req, bool has_pin, uint8_t pin_key_id, const Bytes& pin) {
+    if (has_pin) {
+        req.pin_key_id = pin_key_id;
+        req.pin = pin;
+    }
+}
+
 Bytes parse_date_arg(const std::string& s) {
     if (s.empty() || s == "-" || s == "now") {
         std::time_t t = std::time(nullptr);
@@ -771,8 +798,10 @@ private:
         add_command("erase", "erase", "ERASE DF", &Cli::cmd_erase);
         set_category("密钥与 PIN 管理");
         add_command("writekey",
-                    "writekey <add|update> <key-id> <key-type> <key-hex> [usage] [change] [next] [errcnt] | writekey raw <p1> <key-id> <data-hex>",
-                    "WRITE KEY", &Cli::cmd_writekey);
+                    "writekey <add|update> <key-id> <key-type> <key-hex> [usage] [change] "
+                    "[next|version] [errcnt|algo] | writekey raw <p1> <key-id> <data-hex>",
+                    "WRITE KEY（对称密钥类型 30-3F 的第 7/8 参数为版本号/算法标识）",
+                    &Cli::cmd_writekey);
         set_category("文件操作");
         add_command("createdf",
                     "createdf <fid> <space> <name-or-hex:name> [create-perm] [erase-perm] [app-fid] [prot-flags]",
@@ -807,26 +836,26 @@ private:
 
         set_category("交易（高层）");
         add_command("load",
-                    "load <ed|ep> <key-id> <key-hex> <amount> <terminal-hex> [host-date] [host-time]",
+                    "load <ed|ep> <key-id> <key-hex> <amount> <terminal-hex> [host-date|-] [host-time|-] [--pin <pin-key-id> <pin>]",
                     "高层圈存交易（INITIALIZE FOR LOAD + CREDIT FOR LOAD）",
                     &Cli::cmd_load);
         add_command("purchase",
-                    "purchase <ed|ep> <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date] [time]",
+                    "purchase <ed|ep> <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date|-] [time|-] [--pin <pin-key-id> <pin>]",
                     "高层消费交易（ED/EP）", &Cli::cmd_purchase);
         add_command("capp",
-                    "capp <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date] [time] [p1:sfi:data-hex ...]",
+                    "capp <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date|-] [time|-] [p1:sfi:data-hex ...] [--pin <pin-key-id> <pin>]",
                     "复合应用消费交易（CAPP）", &Cli::cmd_capp);
         add_command("unload",
-                    "unload <ed|ep> <key-id> <key-hex> <amount> <terminal-hex> [host-date] [host-time]",
+                    "unload <ed|ep> <key-id> <key-hex> <amount> <terminal-hex> [host-date|-] [host-time|-] [--pin <pin-key-id> <pin>]",
                     "高层圈提交易", &Cli::cmd_unload);
         add_command("cash",
-                    "cash <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date] [time]",
+                    "cash <key-id> <key-hex> <amount> <terminal-hex> <txn-seq> [date|-] [time|-] [--pin <pin-key-id> <pin>]",
                     "高层取现交易", &Cli::cmd_cash);
         add_command("updoverdraw",
-                    "updoverdraw <key-id> <key-hex> <new-limit> <terminal-hex> [date] [time]",
+                    "updoverdraw <key-id> <key-hex> <new-limit> <terminal-hex> [date|-] [time|-] [--pin <pin-key-id> <pin>]",
                     "高层修改透支限额交易", &Cli::cmd_updoverdraw);
         add_command("greylock",
-                    "greylock <ed|ep> <key-id> <grey-key-hex> <terminal-hex> <txn-seq> <random4-hex> [date] [time]",
+                    "greylock <ed|ep> <key-id> <grey-key-hex> <terminal-hex> <txn-seq> <random4-hex> [date|-] [time|-] [--pin <pin-key-id> <pin>]",
                     "高层灰锁交易（保存过程密钥供 debitunlock 使用）", &Cli::cmd_greylock);
         add_command("debitunlock",
                     "debitunlock <amount> <offline-seq> <terminal-hex> <txn-seq> [date] [time]",
@@ -841,7 +870,7 @@ private:
 
         // Low-level transaction commands for scripted use / debugging.
         set_category("交易（低层）");
-        add_command("initload", "initload <ed|ep> <key-id> <amount> <terminal-hex>",
+        add_command("initload", "initload <ed|ep> <key-id> <amount> <terminal-hex> [--pin <pin-key-id> <pin>]",
                     "INITIALIZE FOR LOAD", &Cli::cmd_initload);
         add_command("creditload", "creditload <date> <time> <mac2-hex>",
                     "CREDIT FOR LOAD", &Cli::cmd_creditload);
@@ -1251,8 +1280,13 @@ private:
         rec.key = key;
         if (args.size() > 4) rec.usage_rights = parse_hex_u8(args[4], "usage rights");
         if (args.size() > 5) rec.change_rights = parse_hex_u8(args[5], "change rights");
-        if (args.size() > 6) rec.next_state = parse_hex_u8(args[6], "next state");
-        if (args.size() > 7) rec.error_counter = parse_hex_u8(args[7], "error counter");
+        if (is_version_algorithm_key_type(key_type)) {
+            if (args.size() > 6) rec.key_version = parse_hex_u8(args[6], "key version");
+            if (args.size() > 7) rec.algorithm_id = parse_hex_u8(args[7], "algorithm id");
+        } else {
+            if (args.size() > 6) rec.next_state = parse_hex_u8(args[6], "next state");
+            if (args.size() > 7) rec.error_counter = parse_hex_u8(args[7], "error counter");
+        }
         auto r = add ? add_key(card_, key_id, rec, protection())
                      : update_key(card_, key_id, rec, protection());
         print_sw(r);
@@ -1411,7 +1445,11 @@ private:
         if (!mac1.empty()) print_bytes("mac1", mac1);
     }
 
-    bool cmd_load(const std::vector<std::string>& args) {
+    bool cmd_load(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         require_args(args, 5, 7);
         LoadTransactionRequest req;
         req.wallet = parse_wallet(args[0]);
@@ -1422,6 +1460,7 @@ private:
         if (req.terminal_id.size() != 6) throw UsageError("terminal id must be 6 bytes");
         req.host_date = parse_date_arg(args.size() > 5 ? args[5] : "-");
         req.host_time = parse_time_arg(args.size() > 6 ? args[6] : "-");
+        apply_pin_option(req, has_pin, pin_key_id, pin);
         auto res = perform_load_transaction(card_, req);
         print_load_like(res.init.old_balance, res.init.online_txn_seq, 0,
                         res.init.key_version, res.init.algorithm_id, res.init.random,
@@ -1434,10 +1473,19 @@ private:
         std::cout << "credit_sw=" << sw_hex(res.credit.sw()) << "\n";
         std::cout << "success=" << (res.success ? "true" : "false") << "\n";
         if (!res.error.empty()) std::cout << "error=" << res.error << "\n";
+        if (!res.success && hint_enabled &&
+            (res.init.sw() == 0x6982 || res.init.sw() == 0x6985)) {
+            std::cout << "提示: ED/EP 交易前通常需要验证 PIN（verifypin，或加 --pin <pin-key-id> <pin>）；"
+                         "并确认已选择应用、钱包/交易明细文件及圈存密钥正确。\n";
+        }
         return res.success;
     }
 
-    bool cmd_purchase(const std::vector<std::string>& args) {
+    bool cmd_purchase(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         require_args(args, 6, 8);
         PurchaseTransactionRequest req;
         req.wallet = parse_wallet(args[0]);
@@ -1449,6 +1497,7 @@ private:
         req.terminal_txn_seq = parse_u32(args[5], "terminal txn seq");
         req.terminal_date = parse_date_arg(args.size() > 6 ? args[6] : "-");
         req.terminal_time = parse_time_arg(args.size() > 7 ? args[7] : "-");
+        apply_pin_option(req, has_pin, pin_key_id, pin);
         auto res = perform_purchase_transaction(card_, req);
         print_load_like(res.init.old_balance, res.init.offline_txn_seq,
                         res.init.overdraft_limit, res.init.key_version, res.init.algorithm_id,
@@ -1465,7 +1514,11 @@ private:
         return res.success;
     }
 
-    bool cmd_capp(const std::vector<std::string>& args) {
+    bool cmd_capp(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         if (args.size() < 5) throw UsageError("参数过少");
         CappPurchaseTransactionRequest req;
         req.key_id = parse_hex_u8(args[0], "key id");
@@ -1506,6 +1559,7 @@ private:
             up.data = parse_hex_bytes(spec.substr(c2 + 1), "cache data");
             req.cache_updates.push_back(std::move(up));
         }
+        apply_pin_option(req, has_pin, pin_key_id, pin);
         auto res = perform_capp_purchase_transaction(card_, req);
         print_load_like(res.init.old_balance, res.init.offline_txn_seq,
                         res.init.overdraft_limit, res.init.key_version, res.init.algorithm_id,
@@ -1526,7 +1580,11 @@ private:
         return res.success;
     }
 
-    bool cmd_unload(const std::vector<std::string>& args) {
+    bool cmd_unload(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         require_args(args, 5, 7);
         UnloadTransactionRequest req;
         req.wallet = parse_wallet(args[0]);
@@ -1537,6 +1595,7 @@ private:
         if (req.terminal_id.size() != 6) throw UsageError("terminal id must be 6 bytes");
         req.host_date = parse_date_arg(args.size() > 5 ? args[5] : "-");
         req.host_time = parse_time_arg(args.size() > 6 ? args[6] : "-");
+        apply_pin_option(req, has_pin, pin_key_id, pin);
         auto res = perform_unload_transaction(card_, req);
         print_load_like(res.init.old_balance, res.init.online_txn_seq, 0,
                         res.init.key_version, res.init.algorithm_id, res.init.random,
@@ -1554,7 +1613,11 @@ private:
         return res.success;
     }
 
-    bool cmd_cash(const std::vector<std::string>& args) {
+    bool cmd_cash(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         require_args(args, 5, 7);
         CashWithdrawTransactionRequest req;
         req.key_id = parse_hex_u8(args[0], "key id");
@@ -1565,6 +1628,7 @@ private:
         req.terminal_txn_seq = parse_u32(args[4], "terminal txn seq");
         req.terminal_date = parse_date_arg(args.size() > 5 ? args[5] : "-");
         req.terminal_time = parse_time_arg(args.size() > 6 ? args[6] : "-");
+        apply_pin_option(req, has_pin, pin_key_id, pin);
         auto res = perform_cash_withdraw_transaction(card_, req);
         print_load_like(res.init.old_balance, res.init.offline_txn_seq,
                         res.init.overdraft_limit, res.init.key_version, res.init.algorithm_id,
@@ -1581,7 +1645,11 @@ private:
         return res.success;
     }
 
-    bool cmd_updoverdraw(const std::vector<std::string>& args) {
+    bool cmd_updoverdraw(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         require_args(args, 4, 6);
         UpdateOverdrawTransactionRequest req;
         req.key_id = parse_hex_u8(args[0], "key id");
@@ -1591,6 +1659,7 @@ private:
         if (req.terminal_id.size() != 6) throw UsageError("terminal id must be 6 bytes");
         req.host_date = parse_date_arg(args.size() > 4 ? args[4] : "-");
         req.host_time = parse_time_arg(args.size() > 5 ? args[5] : "-");
+        apply_pin_option(req, has_pin, pin_key_id, pin);
         auto res = perform_update_overdraw_transaction(card_, req);
         print_load_like(res.init.old_balance, res.init.online_txn_seq,
                         res.init.old_overdraft_limit, res.init.key_version,
@@ -1606,7 +1675,11 @@ private:
         return res.success;
     }
 
-    bool cmd_greylock(const std::vector<std::string>& args) {
+    bool cmd_greylock(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         require_args(args, 6, 8);
         GreyLockTransactionRequest req;
         req.wallet = parse_wallet(args[0]);
@@ -1619,6 +1692,7 @@ private:
         if (req.terminal_random.size() != 4) throw UsageError("terminal random must be 4 bytes");
         req.date = parse_date_arg(args.size() > 6 ? args[6] : "-");
         req.time = parse_time_arg(args.size() > 7 ? args[7] : "-");
+        apply_pin_option(req, has_pin, pin_key_id, pin);
         auto res = perform_grey_lock_transaction(card_, req);
         print_load_like(res.init.old_balance, res.init.online_txn_seq,
                         res.init.overdraft_limit, res.init.key_version, res.init.algorithm_id,
@@ -1711,14 +1785,27 @@ private:
         return r.ok();
     }
 
-    bool cmd_initload(const std::vector<std::string>& args) {
+    bool cmd_initload(const std::vector<std::string>& args_in) {
+        std::vector<std::string> args = args_in;
+        uint8_t pin_key_id = 0;
+        Bytes pin;
+        bool has_pin = take_pin_option(args, pin_key_id, pin);
         require_args(args, 4, 4);
+        if (has_pin) {
+            auto vr = verify_pin(card_, pin_key_id, pin, protection());
+            print_sw(vr);
+            if (!vr.ok()) return false;
+        }
         auto r = initialize_for_load(card_, parse_wallet(args[0]), parse_hex_u8(args[1], "key id"),
                                      parse_u32(args[2], "amount"),
                                      parse_hex_bytes(args[3], "terminal id"));
         print_sw(r);
         if (r.ok()) print_load_like(r.old_balance, r.online_txn_seq, 0, r.key_version,
                                     r.algorithm_id, r.random, r.mac1);
+        if (!r.ok() && hint_enabled && (r.sw() == 0x6982 || r.sw() == 0x6985)) {
+            std::cout << "提示: ED/EP 交易前通常需要验证 PIN（verifypin，或加 --pin <pin-key-id> <pin>）；"
+                         "并确认已选择应用、钱包/交易明细文件及圈存密钥正确。\n";
+        }
         return r.ok();
     }
 

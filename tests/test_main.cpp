@@ -303,6 +303,25 @@ void test_pin_and_keys() {
     CHECK(unblock.ok());
     CHECK(verify_pin(card, 0x08, string_to_bytes("222222")).ok());
 
+    // WRITE KEY payload layout depends on key type: CASE1 symmetric keys
+    // (load/purchase/unload/...) use key version + algorithm, not state/counter.
+    {
+        KeyRecord lr;
+        lr.type = 0x3F;
+        lr.usage_rights = 0xF0;
+        lr.change_rights = 0xFA;
+        lr.key_version = 0x05;
+        lr.algorithm_id = 0x01;
+        lr.next_state = 0xAA;
+        lr.error_counter = 0x33;
+        lr.key = from_hex("FFFFFFFFFFFFFFFF");
+        CHECK(is_version_algorithm_key_type(0x3F));
+        CHECK(is_version_algorithm_key_type(0x7F));
+        CHECK(!is_version_algorithm_key_type(0x39));
+        CHECK_EQ(to_hex(encode_key_record(lr)),
+                 std::string("3ff0fa0501ffffffffffffffff"));
+    }
+
     // Add a new key, authenticate against it, then update it.
     KeyRecord rec;
     rec.type = 0x39;
@@ -383,6 +402,28 @@ void test_transactions() {
         CHECK_EQ(mock.wallet_balance(0x0001), 10500u);
         CHECK(res.credit.tac.size() == 4);
     }
+    // ---- LOAD with optional PIN verification ----
+    {
+        LoadTransactionRequest req;
+        req.wallet = WalletType::ED;
+        req.key_id = 0x01;
+        req.amount = 100;
+        req.terminal_id = terminal;
+        req.host_date = date;
+        req.host_time = time;
+        req.key = demo_key(0x01);
+        req.pin_key_id = 0x08;
+        req.pin = string_to_bytes("wrong!");
+        auto bad = perform_load_transaction(card, req);
+        CHECK(!bad.success);
+        CHECK(bad.error.find("VERIFY PIN") != std::string::npos);
+        CHECK_EQ(mock.wallet_balance(0x0001), 10500u);
+
+        req.pin = string_to_bytes("123456");
+        auto ok = perform_load_transaction(card, req);
+        CHECK(ok.success && ok.mac1_verified);
+        CHECK_EQ(mock.wallet_balance(0x0001), 10600u);
+    }
     // ---- LOAD (EP) ----
     {
         LoadTransactionRequest req;
@@ -411,7 +452,7 @@ void test_transactions() {
         req.key = demo_key(0x02);
         auto res = perform_purchase_transaction(card, req);
         CHECK(res.success && res.mac2_verified);
-        CHECK_EQ(mock.wallet_balance(0x0001), 10200u);
+        CHECK_EQ(mock.wallet_balance(0x0001), 10300u);
     }
     // ---- PURCHASE (EP) ----
     {
@@ -447,7 +488,7 @@ void test_transactions() {
         auto res = perform_capp_purchase_transaction(card, req);
         CHECK(res.success && res.mac2_verified);
         CHECK(res.cache_responses.size() == 1 && res.cache_responses[0].ok());
-        CHECK_EQ(mock.wallet_balance(0x0001), 10200u);
+        CHECK_EQ(mock.wallet_balance(0x0001), 10300u);
         CHECK_EQ(mock.wallet_balance(0x0002), 5100u);
     }
     // ---- CASH WITHDRAW ----
@@ -462,7 +503,7 @@ void test_transactions() {
         req.key = demo_key(0x02);
         auto res = perform_cash_withdraw_transaction(card, req);
         CHECK(res.success && res.mac2_verified);
-        CHECK_EQ(mock.wallet_balance(0x0001), 10050u);
+        CHECK_EQ(mock.wallet_balance(0x0001), 10150u);
     }
     // ---- UNLOAD ----
     {
@@ -477,7 +518,7 @@ void test_transactions() {
         auto res = perform_unload_transaction(card, req);
         CHECK(res.success && res.mac1_verified);
         CHECK(res.mac3_verified);
-        CHECK_EQ(mock.wallet_balance(0x0001), 9850u);
+        CHECK_EQ(mock.wallet_balance(0x0001), 9950u);
     }
     // ---- UPDATE OVERDRAW ----
     {
@@ -517,7 +558,7 @@ void test_transactions() {
         auto debit = perform_debit_for_unlock(card, lock, WalletType::ED, dreq);
         CHECK(debit.success);
         CHECK(debit.debit.tac.size() == 4);
-        CHECK_EQ(mock.wallet_balance(0x0001), 9750u);
+        CHECK_EQ(mock.wallet_balance(0x0001), 9850u);
     }
     // ---- GREY UNLOCK init/command parse ----
     {
