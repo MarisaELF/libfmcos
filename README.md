@@ -105,6 +105,39 @@ printf 'status\nbalance ed\nexit\n' | ./build/fmcos-cli --backend demo
 - `-c, --command <line>`（可重复）
 - `-h, --help`、`--version`
 
+### PC/SC / ACR122U 排查
+
+`Pcsc` 后端通过 `dlopen("libpcsclite.so.1")` 调用本机 pcsc-lite，需要：
+
+- `pcscd` 服务可用，且 `libpcsclite.so.1` 与 `libccid` 已安装。
+- 读卡器没有被内核 NFC 驱动占用。ACR122U 常被 `pn533_usb` 绑定，可先解绑并屏蔽该驱动：
+
+  ```bash
+  echo '2-4.3:1.0' | sudo tee /sys/bus/usb/drivers/pn533_usb/unbind
+  printf 'blacklist pn533_usb\nblacklist pn533\n' | sudo tee /etc/modprobe.d/blacklist-acr122-pn533.conf
+  ```
+
+- pcscd 启用了 polkit 时，普通用户需要被允许执行
+  `org.debian.pcsc-lite.access_pcsc` 和 `org.debian.pcsc-lite.access_card`；否则
+  `SCardEstablishContext` 会失败并返回 `SCARD_W_SECURITY_VIOLATION`。可在
+  `/etc/polkit-1/rules.d/` 中放行本机用户或 `wheel` 组，例如：
+
+  ```javascript
+  polkit.addRule(function(action, subject) {
+      if ((action.id == "org.debian.pcsc-lite.access_pcsc" ||
+           action.id == "org.debian.pcsc-lite.access_card") &&
+          subject.isInGroup("wheel")) {
+          return polkit.Result.YES;
+      }
+  });
+  ```
+
+连接后可先用 `apdu` 或 `scan --fids ...` 验证收发：
+
+```bash
+printf 'apdu 00A40000023F00\nquit\n' | ./build/fmcos-cli --backend pcsc --trace
+```
+
 ## 演示卡（demo）摘要
 
 | FID | 类型 | 说明 |

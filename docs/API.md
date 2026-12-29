@@ -192,7 +192,9 @@ Card card(pcsc.transport());
 
 `connect` 请求 T=0|T=1 协议，实际协议由卡决定；`transmit` 支持短 APDU（命令数据
 `Le=256` 编码为 `00`）。在没有 `libpcsclite.so.1` 或读卡器的环境中会抛异常，不影响其他
-后端和构建。
+后端和构建。PC/SC 状态码按 `SCARD_E_*` / `SCARD_W_*` 标准名称报告；ACR122U 使用
+pcsc-lite/libccid 前需避免内核 `pn533_usb` 占用，并确保当前用户通过 pcscd 的 polkit
+授权（详见 README）。
 
 ## 4. 命令 API（`commands.hpp`）
 
