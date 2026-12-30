@@ -7,7 +7,7 @@
 - 命名空间：`fmcos`
 - 头文件目录：`include/fmcos/`
 - 静态库：`build/libfmcos.a`
-- 依赖：仅 C++17 标准库和标准 C 库；Linux 下 PN532/PCSC 所需的链接参数由 Makefile 处理
+- 依赖：仅 C++17 标准库和标准 C 库；Linux 下 PN532/PCSC 所需的链接参数由 CMake 处理
 - 不依赖任何加密库或 JSON 库，DES/3DES/MAC 和 JSON 序列化均在本库内实现。
 
 ## 1. 核心类型（`types.hpp`）
@@ -597,7 +597,7 @@ CLI 数值约定：FID、CLA/INS/P1/P2、密钥 ID、密钥类型和权限字节
 
 ## 8. 测试
 
-`make test` 运行 `tests/test_main.cpp`，包含：
+`ctest --test-dir build --output-on-failure` 运行 `tests/test_main.cpp`，包含：
 
 - DES/3DES 标准向量、手册外部认证与内部认证 MAC 向量、PBOC padding/MAC/数据加解密、过程密钥
 - 十六进制/大端/BCD/APDU 响应、TLV 解析、状态码
@@ -627,12 +627,12 @@ CLI 数值约定：FID、CLA/INS/P1/P2、密钥 ID、密钥类型和权限字节
 
 构建产物：
 
-- `pam/build/pam_fmcos.so`：PAM 认证模块，检查目标用户家目录密钥文件的安全属性，
+- `build/pam_fmcos.so`：PAM 认证模块，检查目标用户家目录密钥文件的安全属性，
   验证成功返回 `PAM_SUCCESS`，失败记录 `pam_syslog` 并返回 `PAM_AUTH_ERR`。
-- `pam/build/fmcos-login-card`：管理工具，支持 `provision`（写卡并保存密钥）、
+- `build/fmcos-login-card`：管理工具，支持 `provision`（写卡并保存密钥）、
   `verify`、`show`、`remove`、`list`。
 
-`make -C pam test` 运行 `pam/tests/test_login_card.cpp`，测试密钥文件格式与安全属性、
+`ctest --test-dir build --output-on-failure -R fmcos-pam-tests` 运行 `pam/tests/test_login_card.cpp`，测试密钥文件格式与安全属性、
 Mock 卡上的内部认证挑战应答（正确/错误密钥、错误 key id、错误应用、FID 回退）以及随机数
 生成。管理工具的写卡/删除操作需要 root 和真实卡片，自动测试不覆盖硬件路径。
 

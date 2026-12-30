@@ -102,7 +102,7 @@ esac
 if [[ "$TRACE" == "1" ]]; then CLI_ARGS+=(--trace); fi
 
 if [[ "$DRY_RUN" != "1" && ! -x "$CLI" ]]; then
-  echo "找不到可执行文件: $CLI（请先执行 make）" >&2
+  echo "找不到可执行文件: $CLI（请先执行 cmake 构建）" >&2
   exit 2
 fi
 

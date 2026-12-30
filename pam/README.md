@@ -17,11 +17,11 @@ DES/3DES 加密，主机用用户家目录中的同一密钥复算响应并以�
 ## 构建与测试
 
 ```bash
-make -C pam             # 生成 pam/build/pam_fmcos.so 与 pam/build/fmcos-login-card
-make -C pam test        # 生成并运行核心逻辑测试（不需要读卡器/root）
-# 或在仓库根目录：
-make pam
-make pam-test
+cmake -S . -B build
+cmake --build build -j --target pam_fmcos fmcos-login-card
+# 生成 build/pam_fmcos.so 与 build/fmcos-login-card
+ctest --test-dir build --output-on-failure -R fmcos-pam-tests
+# 仅运行核心逻辑测试（不需要读卡器/root）
 ```
 
 依赖：g++（C++17）、Linux PAM 开发头文件（`/usr/include/security/pam_*.h`）与 `libpam`。
@@ -73,7 +73,7 @@ key=a1a2a3a4a5a6a7a8
 ### 发卡 / 绑定密钥到用户
 
 ```bash
-sudo ./pam/build/fmcos-login-card provision \
+sudo ./build/fmcos-login-card provision \
   --user alice \
   --key-id 09 \
   --aid A00000000386980701 \
@@ -94,25 +94,25 @@ sudo ./pam/build/fmcos-login-card provision \
 ### 验证与查看
 
 ```bash
-sudo ./pam/build/fmcos-login-card verify --user alice
-sudo ./pam/build/fmcos-login-card show --user alice
-sudo ./pam/build/fmcos-login-card show --user alice --show-key
-sudo ./pam/build/fmcos-login-card list
+sudo ./build/fmcos-login-card verify --user alice
+sudo ./build/fmcos-login-card show --user alice
+sudo ./build/fmcos-login-card show --user alice --show-key
+sudo ./build/fmcos-login-card list
 ```
 
 `verify` 会生成随机 8 字节挑战，选择登录应用并执行内部认证，比较卡片响应与本地密钥
 复算结果。`remove` 仅删除本机用户家目录中的密钥文件，不会清除卡片内的密钥：
 
 ```bash
-sudo ./pam/build/fmcos-login-card remove --user alice
+sudo ./build/fmcos-login-card remove --user alice
 ```
 
 ## 安装 PAM 模块
 
 ```bash
-sudo install -D -m 0644 pam/build/pam_fmcos.so \
+sudo install -D -m 0644 build/pam_fmcos.so \
   /lib/x86_64-linux-gnu/security/pam_fmcos.so
-sudo install -D -m 0755 pam/build/fmcos-login-card \
+sudo install -D -m 0755 build/fmcos-login-card \
   /usr/local/sbin/fmcos-login-card
 ```
 

@@ -19,16 +19,25 @@ FMCOS 2.0 卡片操作库与命令行工具（C++17 / gcc）。
 
 ## 构建
 
+构建系统基于 CMake（>= 3.16），`libfmcos`、`cli`、`pam`、`tests` 分为独立子目录单元：
+
 ```bash
-make            # 生成 build/libfmcos.a 和 build/fmcos-cli
-make test       # 构建并运行单元测试（全部基于 MockCard）
-make pam        # 构建 PAM 模块与登录卡管理工具（需要 PAM 开发头文件与 libpam）
-make pam-test   # 运行 PAM 登录卡核心逻辑测试
-make clean
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure   # 运行 libfmcos 与 PAM 单元测试
+
+# 单独构建某一单元
+cmake --build build --target fmcos           # build/libfmcos.a
+cmake --build build --target fmcos-cli       # build/fmcos-cli
+cmake --build build --target pam_fmcos       # build/pam_fmcos.so
+cmake --build build --target fmcos-login-card
+
+# 可选开关
+cmake -S . -B build -DFMCOS_BUILD_PAM=OFF -DFMCOS_BUILD_TESTS=OFF
 ```
 
-仅需要 g++（C++17）和标准 C 库；构建和链接参数由 Makefile 管理，PN532/PCSC 与 readline
-均无需额外开发库。
+仅需要 CMake、g++（C++17）和标准 C 库；构建和链接参数由 CMake 管理，PN532/PCSC 与
+readline 均无需额外开发库。构建 PAM 模块需要 Linux PAM 开发头文件与 `libpam`。
 
 ## 快速使用
 
@@ -59,8 +68,9 @@ req.key = from_hex("1111111111111111");
 auto result = perform_load_transaction(card, req);
 ```
 
-集成时将 `include/` 加入头文件搜索路径并链接 `build/libfmcos.a` 即可，具体编译和链接参数以
-Makefile 为准。
+集成时将 `include/` 加入头文件搜索路径并链接 `build/libfmcos.a` 即可；在 CMake 项目中也可
+`add_subdirectory(libfmcos)` 后链接 `fmcos::fmcos` 目标，具体编译和链接参数以
+`CMakeLists.txt` 为准。
 
 自定义传输只需注册回调：
 
@@ -196,8 +206,9 @@ TRACE=1 ./issue_purchase_card.sh
 ## 测试
 
 ```bash
-make test
-make pam-test
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
 当前环境未连接读卡器，测试全部通过 `MockCard` 验证协议、加解密算法、交易流程、扫描 JSON
