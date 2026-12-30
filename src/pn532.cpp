@@ -329,6 +329,13 @@ std::vector<Bytes> Pn532::list_passive_targets() {
         // command is aborted by the next command.
         if (std::string(e.what()) == "PN532 response timeout") {
             impl_->target_active = false;
+            // Abort the pending command by sending InRelease, which will
+            // terminate the polling and clean up the state.
+            try {
+                impl_->command(Bytes{0x52, 0x00});  // InRelease all targets
+            } catch (...) {
+                // Ignore errors from InRelease; just trying to clean up.
+            }
             return {};
         }
         throw;
@@ -373,15 +380,40 @@ Bytes Pn532::data_exchange(const Bytes& apdu) {
     cmd.push_back(0x40);
     cmd.push_back(0x01);
     cmd.insert(cmd.end(), apdu.begin(), apdu.end());
-    Bytes resp = impl_->command(cmd);
-    if (resp.empty()) throw std::runtime_error("PN532 InDataExchange empty response");
-    uint8_t status = resp[0];
-    if (status != 0x00) {
-        char msg[64];
-        std::snprintf(msg, sizeof(msg), "PN532 InDataExchange failed (status 0x%02X)", status);
-        throw std::runtime_error(msg);
+    
+    // Try data exchange, with one retry on error after re-selecting the card.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        try {
+            Bytes resp = impl_->command(cmd);
+            if (resp.empty()) throw std::runtime_error("PN532 InDataExchange empty response");
+            uint8_t status = resp[0];
+            if (status != 0x00) {
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), "PN532 InDataExchange failed (status 0x%02X)", status);
+                throw std::runtime_error(msg);
+            }
+            return Bytes(resp.begin() + 1, resp.end());
+        } catch (const std::runtime_error& e) {
+            // On first attempt failure, try to re-select the card.
+            if (attempt == 0) {
+                try {
+                    impl_->target_active = false;
+                    if (list_passive_targets().empty()) {
+                        throw std::runtime_error("PN532: failed to re-select card (no card found)");
+                    }
+                    // Card re-selected successfully, retry the data exchange.
+                    continue;
+                } catch (...) {
+                    // Re-selection failed, re-throw the original error.
+                    throw e;
+                }
+            }
+            // Second attempt also failed, re-throw.
+            throw;
+        }
     }
-    return Bytes(resp.begin() + 1, resp.end());
+    // Should not reach here.
+    throw std::runtime_error("PN532 InDataExchange failed after retry");
 }
 
 void Pn532::release() {

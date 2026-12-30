@@ -168,6 +168,8 @@ struct Pcsc::Impl {
     DWORD active_protocol = SCARD_PROTOCOL_T0;
     bool have_ctx = false;
     bool have_card = false;
+    std::string reader_name;
+    bool shared_mode = true;
 
     ~Impl() { disconnect(); }
 
@@ -234,29 +236,92 @@ void Pcsc::connect(const std::string& reader, bool shared) {
     LONG rc = impl_->api.Connect(impl_->ctx, name.c_str(), mode, protocols, &impl_->card,
                                  &impl_->active_protocol);
     if (rc != SCARD_S_SUCCESS) {
+        // Silent fail only for SCARD_E_NO_SMARTCARD; will retry on first transmit.
+        if (rc == 0x8010000C) {  // SCARD_E_NO_SMARTCARD
+            impl_->have_card = false;
+            impl_->reader_name = name;
+            impl_->shared_mode = shared;
+            return;
+        }
         throw std::runtime_error("SCardConnect(" + name + ") failed: " + pcsc_error(rc));
     }
     impl_->have_card = true;
+    impl_->reader_name = name;
+    impl_->shared_mode = shared;
 }
 
 void Pcsc::disconnect() { impl_->disconnect(); }
 bool Pcsc::connected() const { return impl_->have_card; }
 
 Bytes Pcsc::transmit(const Bytes& command_apdu) {
+    // Auto-reconnect if not connected (e.g., silent fail during connect).
+    if (!impl_->have_card && !impl_->reader_name.empty()) {
+        try {
+            DWORD protocols = SCARD_PROTOCOL_ANY;
+            DWORD mode = impl_->shared_mode ? SCARD_SHARE_SHARED : SCARD_SHARE_EXCLUSIVE;
+            LONG rc = impl_->api.Connect(impl_->ctx, impl_->reader_name.c_str(), mode, protocols,
+                                         &impl_->card, &impl_->active_protocol);
+            if (rc == SCARD_S_SUCCESS) {
+                impl_->have_card = true;
+            }
+        } catch (...) {
+            // Ignore connection errors; will fail below with appropriate message.
+        }
+    }
+    
     if (!impl_->have_card) throw std::runtime_error("PC/SC card is not connected");
-    SCARD_IO_REQUEST send_pci{};
-    send_pci.dwProtocol = impl_->active_protocol;
-    send_pci.cbPciLength = sizeof(SCARD_IO_REQUEST);
-    Bytes recv(MAX_BUFFER_SIZE, 0);
-    DWORD recv_len = static_cast<DWORD>(recv.size());
-    LONG rc = impl_->api.Transmit(impl_->card, &send_pci, command_apdu.data(),
-                                  static_cast<DWORD>(command_apdu.size()), nullptr,
-                                  recv.data(), &recv_len);
-    if (rc != SCARD_S_SUCCESS) {
+    
+    // Try transmit, with one retry on card removal errors after reconnecting.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        SCARD_IO_REQUEST send_pci{};
+        send_pci.dwProtocol = impl_->active_protocol;
+        send_pci.cbPciLength = sizeof(SCARD_IO_REQUEST);
+        Bytes recv(MAX_BUFFER_SIZE, 0);
+        DWORD recv_len = static_cast<DWORD>(recv.size());
+        LONG rc = impl_->api.Transmit(impl_->card, &send_pci, command_apdu.data(),
+                                      static_cast<DWORD>(command_apdu.size()), nullptr,
+                                      recv.data(), &recv_len);
+        if (rc == SCARD_S_SUCCESS) {
+            recv.resize(recv_len);
+            return recv;
+        }
+        
+        // On first attempt, check if card was removed and try to reconnect.
+        if (attempt == 0) {
+            bool is_card_removed = (rc == 0x80100069) ||  // SCARD_W_REMOVED_CARD
+                                   (rc == 0x8010000C) ||  // SCARD_E_NO_SMARTCARD
+                                   (rc == 0x80100066) ||  // SCARD_W_UNRESPONSIVE_CARD
+                                   (rc == 0x80100067);    // SCARD_W_UNPOWERED_CARD
+            if (is_card_removed && !impl_->reader_name.empty()) {
+                try {
+                    // Disconnect and reconnect.
+                    if (impl_->have_card) {
+                        impl_->api.Disconnect(impl_->card, SCARD_LEAVE_CARD);
+                        impl_->have_card = false;
+                        impl_->card = 0;
+                    }
+                    DWORD protocols = SCARD_PROTOCOL_ANY;
+                    DWORD mode = impl_->shared_mode ? SCARD_SHARE_SHARED : SCARD_SHARE_EXCLUSIVE;
+                    LONG reconnect_rc = impl_->api.Connect(impl_->ctx, impl_->reader_name.c_str(),
+                                                           mode, protocols, &impl_->card,
+                                                           &impl_->active_protocol);
+                    if (reconnect_rc == SCARD_S_SUCCESS) {
+                        impl_->have_card = true;
+                        // Retry the transmit.
+                        continue;
+                    }
+                } catch (...) {
+                    // Reconnection failed, fall through to throw original error.
+                }
+            }
+        }
+        
+        // Failed after retry or non-recoverable error.
         throw std::runtime_error("SCardTransmit failed: " + pcsc_error(rc));
     }
-    recv.resize(recv_len);
-    return recv;
+    
+    // Should not reach here.
+    throw std::runtime_error("SCardTransmit failed after retry");
 }
 
 ApduTransport Pcsc::transport() {
