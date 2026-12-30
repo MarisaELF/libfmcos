@@ -277,31 +277,31 @@ void test_pin_and_keys() {
     Card card(mock.transport());
     CHECK(select_by_name(card, from_hex("A00000000386980701")).ok());
 
-    // PIN key id 0x08, demo PIN "123456".
-    CHECK(verify_pin(card, 0x08, string_to_bytes("123456")).ok());
-    auto bad = verify_pin(card, 0x08, string_to_bytes("000000"));
+    // PIN key id 0x08, demo PIN "123456" stored as packed BCD 12 34 56.
+    CHECK(verify_pin(card, 0x08, from_hex("123456")).ok());
+    auto bad = verify_pin(card, 0x08, from_hex("000000"));
     CHECK(bad.verify_failed());
     CHECK_EQ(bad.remaining_tries(), 2);
-    CHECK(verify_pin(card, 0x08, string_to_bytes("123456")).ok());
+    CHECK(verify_pin(card, 0x08, from_hex("123456")).ok());
 
     // Change PIN.
-    CHECK(change_pin(card, 0x08, string_to_bytes("123456"), string_to_bytes("654321")).ok());
-    CHECK_EQ(verify_pin(card, 0x08, string_to_bytes("123456")).sw(), 0x63C2);
-    CHECK(verify_pin(card, 0x08, string_to_bytes("654321")).ok());
+    CHECK(change_pin(card, 0x08, from_hex("123456"), from_hex("654321")).ok());
+    CHECK_EQ(verify_pin(card, 0x08, from_hex("123456")).sw(), 0x63C2);
+    CHECK(verify_pin(card, 0x08, from_hex("654321")).ok());
 
     // Reload PIN (auto MAC with reload key id 0x06).
-    auto reload = reload_pin_auto(card, 0x08, string_to_bytes("111111"), demo_key(0x06));
+    auto reload = reload_pin_auto(card, 0x08, from_hex("111111"), demo_key(0x06));
     CHECK(reload.ok());
-    CHECK(verify_pin(card, 0x08, string_to_bytes("111111")).ok());
+    CHECK(verify_pin(card, 0x08, from_hex("111111")).ok());
 
     // PIN unblock using line protection key id 0x07 and a challenge.
     CHECK(select_by_name(card, from_hex("A00000000386980701")).ok());
     auto ch = get_challenge(card);
     CHECK(ch.ok());
-    auto unblock = pin_unblock_auto(card, 0x08, string_to_bytes("222222"), demo_key(0x07),
+    auto unblock = pin_unblock_auto(card, 0x08, from_hex("222222"), demo_key(0x07),
                                     ch.random);
     CHECK(unblock.ok());
-    CHECK(verify_pin(card, 0x08, string_to_bytes("222222")).ok());
+    CHECK(verify_pin(card, 0x08, from_hex("222222")).ok());
 
     // WRITE KEY payload layout depends on key type: CASE1 symmetric keys
     // (load/purchase/unload/...) use key version + algorithm, not state/counter.
@@ -376,6 +376,84 @@ void test_line_protection() {
     CHECK(rb.mac.size() == 4);
 }
 
+void test_template_layout_and_duplicate_key_ids() {
+    MockCard mock;
+    mock.reset();
+    Card card(mock.transport());
+
+    CHECK(select_mf(card).ok());
+    CHECK(create_df(card, 0x3F01, 0x2000, 0xFA, 0xFA, 0x00,
+                    from_hex("A00000000386980701"))
+              .ok());
+    CHECK(select_by_name(card, from_hex("A00000000386980701")).ok());
+    CHECK(create_key_file(card, 0x0010, 512, 0x81, 0xFA).ok());
+
+    KeyRecord admin;
+    admin.type = 0x39;
+    admin.usage_rights = 0xF0;
+    admin.change_rights = 0xFA;
+    admin.next_state = 0xAA;
+    admin.error_counter = 0x88;
+    admin.key = from_hex("0011223344556677");
+    CHECK(add_key(card, 0x00, admin).ok());
+    CHECK(select_by_name(card, from_hex("A00000000386980701")).ok());
+    CHECK(external_authenticate_with_key(card, 0x00, admin.key).success());
+
+    // All three keys legitimately share id 00 but have different types.
+    KeyRecord load;
+    load.type = 0x3F;
+    load.usage_rights = 0xF0;
+    load.change_rights = 0xFA;
+    load.key_version = 0x01;
+    load.algorithm_id = 0x01;
+    load.key = from_hex("1111111111111111");
+    CHECK(add_key(card, 0x01, load).ok());
+
+    KeyRecord line;
+    line.type = 0x36;
+    line.usage_rights = 0xF0;
+    line.change_rights = 0xFA;
+    line.next_state = 0xFF;
+    line.error_counter = 0x55;
+    line.key = from_hex("8888888888888888");
+    CHECK(add_key(card, 0x00, line).ok());
+
+    // Before adding PIN 00/3A, VERIFY PIN id 00 must not fall back to the
+    // external-auth key 39/00 sharing the same id.
+    CHECK(select_by_name(card, from_hex("A00000000386980701")).ok());
+    CHECK_EQ(verify_pin(card, 0x00, from_hex("123456")).sw(), 0x6A88);
+
+    KeyRecord pin;
+    pin.type = 0x3A;
+    pin.usage_rights = 0xF0;
+    pin.change_rights = 0xEF;
+    pin.next_state = 0x01;
+    pin.error_counter = 0x55;
+    pin.key = from_hex("123456");
+    CHECK(add_key(card, 0x00, pin).ok());
+
+    CHECK(create_record_file(card, 0x0018, FileType::CyclicRecord, 10, 23, 0xF1, 0xEF).ok());
+    CHECK(create_wallet_file(card, 0x0001, 0x00, 0x18).ok());
+    CHECK(create_wallet_file(card, 0x0002, 0x00, 0x18).ok());
+    CHECK(select_by_name(card, from_hex("A00000000386980701")).ok());
+    CHECK(verify_pin(card, 0x00, from_hex("123456")).ok());
+
+    LoadTransactionRequest req;
+    req.wallet = WalletType::ED;
+    req.key_id = 0x01;
+    req.amount = 1000;
+    req.terminal_id = from_hex("010203040506");
+    req.host_date = bcd_date(2026, 12, 30);
+    req.host_time = bcd_time(10, 0, 0);
+    req.key = from_hex("1111111111111111");
+    req.pin_key_id = 0x00;
+    req.pin = from_hex("123456");
+    auto res = perform_load_transaction(card, req);
+    CHECK(res.success);
+    CHECK(res.mac1_verified);
+    CHECK_EQ(mock.wallet_balance(0x0001), 1000u);
+}
+
 void test_transactions() {
     MockCard mock;
     mock.install_demo();
@@ -419,7 +497,7 @@ void test_transactions() {
         CHECK(bad.error.find("VERIFY PIN") != std::string::npos);
         CHECK_EQ(mock.wallet_balance(0x0001), 10500u);
 
-        req.pin = string_to_bytes("123456");
+        req.pin = from_hex("123456");
         auto ok = perform_load_transaction(card, req);
         CHECK(ok.success && ok.mac1_verified);
         CHECK_EQ(mock.wallet_balance(0x0001), 10600u);
@@ -648,6 +726,7 @@ int main() {
     test_mock_basic_and_navigation();
     test_pin_and_keys();
     test_line_protection();
+    test_template_layout_and_duplicate_key_ids();
     test_transactions();
     test_scan();
 

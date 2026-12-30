@@ -66,9 +66,9 @@ KEY_UNLOAD="${KEY_UNLOAD:-3333333333333333}"           # 03 圈提 3D
 KEY_OVERDRAW="${KEY_OVERDRAW:-4444444444444444}"       # 04 修改透支 3C
 KEY_INTERNAL="${KEY_INTERNAL:-55555555555555556666666666666666}" # 05 内部/TAC 34，16 字节
 KEY_GREY="${KEY_GREY:-7777777777777777}"               # 0A 灰锁 35（可选）
-KEY_LINE="${KEY_LINE:-8888888888888888}"               # 06 线路保护 36
+KEY_LINE="${KEY_LINE:-8888888888888888}"               # 00 线路保护 36（文件控制信息保留字默认使用密钥标识 00）
 KEY_RELOAD="${KEY_RELOAD:-9999999999999999}"           # 07 重装 PIN 38
-PIN_VALUE="${PIN_VALUE:-123456}"                       # 08 PIN，2..8 字节口令
+PIN_VALUE="${PIN_VALUE:-123456}"                       # 00 PIN，3..12 位十进制数字（按 BCD 写入，2..6 字节）
 LOGIN_KEY="${LOGIN_KEY:-A1A2A3A4A5A6A7A8}"             # 09 内部认证登录密钥 30
 
 # 附录 A 数据文件内容；留空则跳过写入。0015=30 字节(60 hex)，0016=39 字节(78 hex)
@@ -135,8 +135,19 @@ for key_var in KEY_ADMIN KEY_LOAD KEY_PURCHASE KEY_UNLOAD KEY_OVERDRAW \
     exit 2
   fi
 done
-if (( ${#PIN_VALUE} < 2 || ${#PIN_VALUE} > 8 )); then
-  echo "PIN_VALUE 长度错误：需要 2..8 字节口令" >&2
+# PIN_VALUE 按十进制数字输入，写卡时压缩为 BCD 字节（奇数位末尾补 F）。
+pin_to_hex() {
+  local pin="$1"
+  if [[ ! "$pin" =~ ^[0-9]+$ ]]; then
+    echo "PIN_VALUE 只能包含十进制数字: $pin" >&2
+    exit 2
+  fi
+  if (( ${#pin} % 2 == 1 )); then pin="${pin}F"; fi
+  printf '%s' "$pin"
+}
+PIN_HEX="$(pin_to_hex "$PIN_VALUE")"
+if (( ${#PIN_HEX} < 4 || ${#PIN_HEX} > 12 )); then
+  echo "PIN_VALUE 长度错误：压缩后需要 2..6 字节口令（3..12 位数字，奇数位补 F）" >&2
   exit 2
 fi
 
@@ -172,7 +183,7 @@ select_and_auth() {
 write_key_after_admin() {
   local id="$1" type="$2" key="$3" usage="$4" change="$5" p1="$6" p2="$7"
   local cmds=()
-  while IFS= read -r line; do cmds+=("$line"); done < <(select_and_auth)
+  #while IFS= read -r line; do cmds+=("$line"); done < <(select_and_auth)
   cmds+=("writekey add $id $type $key $usage $change $p1 $p2")
   run_cli "写入密钥 $id（类型 $type）" "${cmds[@]}"
 }
@@ -180,7 +191,7 @@ write_key_after_admin() {
 create_after_admin() {
   local desc="$1"; shift
   local cmds=()
-  while IFS= read -r line; do cmds+=("$line"); done < <(select_and_auth)
+  #while IFS= read -r line; do cmds+=("$line"); done < <(select_and_auth)
   cmds+=("$@")
   run_cli "$desc" "${cmds[@]}"
 }
@@ -192,7 +203,7 @@ write_protected_binary() {
     return 0
   fi
   local cmds=()
-  while IFS= read -r line; do cmds+=("$line"); done < <(select_and_auth)
+  #while IFS= read -r line; do cmds+=("$line"); done < <(select_and_auth)
   cmds+=(
     "select fid $fid"
     "lp key $KEY_LINE"
@@ -216,7 +227,9 @@ run_cli "建立密钥文件 0010 并写入主控外部认证密钥 00" \
   "select mf" \
   "select namehex $ADF_NAME_HEX" \
   "createkeyfile 0010 $KEY_FILE_SPACE $KEY_FILE_DF_SFI $KEY_FILE_ADD_PERM" \
-  "writekey add 00 39 $KEY_ADMIN F0 FA AA 88"
+  "writekey add 00 39 $KEY_ADMIN F0 FA AA 88" \
+  "select namehex $ADF_NAME_HEX" \
+  "auth 00 $KEY_ADMIN"
 
 # ------------------------------ 3. 其余密钥 ---------------------------------
 # 非 CASE1 密钥参数: usage change next_state error_counter
@@ -226,9 +239,11 @@ write_key_after_admin 02 3E "$KEY_PURCHASE" F0 FA 01 01   # 消费
 write_key_after_admin 03 3D "$KEY_UNLOAD"   F0 FA 01 01   # 圈提
 write_key_after_admin 04 3C "$KEY_OVERDRAW" F0 FA 01 01   # 修改透支限额
 write_key_after_admin 05 34 "$KEY_INTERNAL" F0 FA 01 01   # 内部密钥（TAC/DTK，16 字节）
-write_key_after_admin 06 36 "$KEY_LINE"     F0 FA FF 33   # 文件线路保护（next_state 固定 FF）
-write_key_after_admin 07 38 "$KEY_RELOAD"   F0 FA FF 33   # 重装 PIN 密钥（next_state 固定 FF）
-write_key_after_admin 08 3A "$PIN_VALUE"    F0 EF 01 33   # 口令密钥（change 固定 EF）
+# 文件控制信息 BYTE7 默认写操作引用密钥标识 00；文件线路保护密钥类型为 36，
+# 与外部认证密钥（类型 39，标识 00）按“类型+标识”区分，不冲突。
+write_key_after_admin 00 36 "$KEY_LINE"     F0 FA FF 55   # 文件线路保护（next_state 固定 FF）
+write_key_after_admin 07 38 "$KEY_RELOAD"   F0 FA FF 55   # 重装 PIN 密钥（next_state 固定 FF）
+write_key_after_admin 00 3A "$PIN_HEX"      F0 EF 01 55   # 口令密钥（BCD 字节，change 固定 EF）
 write_key_after_admin 09 30 "$LOGIN_KEY"    F0 FA 01 01   # 内部认证登录密钥（PAM 使用）
 write_key_after_admin 0A 35 "$KEY_GREY"     F0 FA 01 01   # 灰锁密钥（如卡支持）
 
@@ -253,12 +268,12 @@ write_protected_binary 0016 "$CARDHOLDER_DATA_0016" "写入 0016 初始数据（
 
 # ------------------------------ 6. 发卡后校验 --------------------------------
 if [[ "$RUN_SMOKE_TEST" == "1" ]]; then
-  run_cli "校验 PIN（密钥 08）" \
-    "select mf" "select namehex $ADF_NAME_HEX" "verifypin 08 $PIN_VALUE"
+  run_cli "校验 PIN（密钥 00）" \
+    "verifypin 00 hex:$PIN_HEX"
   run_cli "查询 ED 钱包余额" \
-    "select mf" "select namehex $ADF_NAME_HEX" "balance ed"
+    "balance ed"
   run_cli "查询 EP 钱包余额" \
-    "select mf" "select namehex $ADF_NAME_HEX" "balance ep"
+    "balance ep"
 fi
 
 echo "发卡模板执行完成。"

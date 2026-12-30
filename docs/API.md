@@ -155,7 +155,7 @@ mock.set_random_seed(123);              // 固定伪随机数，便于复现测�
 | 05 | `5555555555555555` | GREY LOCK |
 | 06 | `6666666666666666` | RELOAD PIN |
 | 07 | `8888888888888888` | 线路保护 / MAC |
-| 08 | PIN `123456` | 3 次尝试机会 |
+| 08 | PIN `123456`（BCD `12 34 56`） | 3 次尝试机会 |
 
 Mock 对权限、EEPROM 写入失败、异常长度等仅做简化处理，主要用于验证协议流程和算法。
 
@@ -417,8 +417,9 @@ ExternalAuthResult r = external_authenticate_with_key(card, key_id, key, challen
 和日期长度在发命令前会做检查，非法参数抛 `std::invalid_argument`。
 
 若请求的 `pin` 非空，高层交易函数会先执行 `VERIFY PIN(pin_key_id, pin)`，再发送交易初始化
-命令。真机 FMCOS 卡的 ED/EP 交易通常要求已选择应用并处于合适的 PIN 验证安全状态：未验证
-PIN 时 `INITIALIZE FOR LOAD` 可能返回 `6982`（不满足安全状态）或 `6985`（使用条件不满足）。
+命令。真机 FMCOS 卡的部分交易/钱包可能要求先验证 PIN；未验证时可能返回 `6982`（不满足安全
+状态）或 `6985`（使用条件不满足）。PIN 字节必须与发卡时写入的口令密钥完全一致（模板默认
+`PIN_VALUE=123456` 写入 BCD `12 34 56`，对应 `--pin 00 123456`）。
 此外，钱包文件必须在控制信息 BYTE7 中指定与交易明细文件匹配的 SFI，且应用下需存在对应
 的循环记录文件；否则 `INITIALIZE FOR LOAD` 也可能返回 `6985`。
 
@@ -526,7 +527,7 @@ JSON 字段：
 | `readrecord <p1> [tag\|record] [le] [short-fid]` | READ RECORD |
 | `updaterecord <p1> [short-fid] [first\|last\|next\|previous\|record] <data-hex>` | UPDATE RECORD |
 | `appendrecord <data-hex> [short-fid]` | APPEND RECORD |
-| `verifypin <key-id> <pin>` | VERIFY PIN；PIN 以 `hex:...` 开头可输入十六进制 |
+| `verifypin <key-id> <pin>` | VERIFY PIN；PIN 默认按十六进制/BCD 字节解析，支持 `hex:`、`bcd:`、`ascii:` 前缀 |
 | `erase` | ERASE DF |
 | `writekey <add\|update> <key-id> <key-type> <key-hex> [usage] [change] [next\|version] [errcnt\|algo]` | WRITE KEY；`30/31/32/34/35/3C-3F` 第 7/8 参数为密钥版本号/算法标识；`writekey raw <p1> <key-id> <data-hex>` 为原始数据 |
 | `createdf <fid> <space> <name-or-hex:name> [...]` | CREATE FILE DF |
@@ -560,7 +561,9 @@ JSON 字段：
 CLI 数值约定：FID、CLA/INS/P1/P2、密钥 ID、密钥类型和权限字节按十六进制解析（允许 `0x`
 前缀）；金额、偏移、长度、交易序号等按十进制解析（交易序号可用 `0x` 前缀）。日期可用
 `YYYY-MM-DD` 或 8 位十六进制 BCD `YYYYMMDD`，时间可用 `HH:MM:SS` 或 6 位十六进制
-`HHMMSS`，`-` 或 `now` 表示当前时间。
+`HHMMSS`，`-` 或 `now` 表示当前时间。PIN 默认按十六进制字节解析（如 `123456` 表示
+BCD 字节 `12 34 56`，与发卡模板一致）；也可使用 `hex:`、`bcd:`（十进制数字自动补 `F`）、
+`ascii:`/`str:` 前缀显式指定编码。
 
 ### 6.3 示例
 
@@ -570,7 +573,7 @@ CLI 数值约定：FID、CLA/INS/P1/P2、密钥 ID、密钥类型和权限字节
   -c 'select namehex A00000000386980701' \
   -c 'auth 0 0102030405060708' \
   -c 'balance ed' \
-  -c 'load ed 01 1111111111111111 500 010203040506' \
+  -c 'load ed 01 1111111111111111 500 010203040506 --pin 08 123456' \
   -c 'balance ed' \
   -c 'scan --start-fid 3F00 --recursive --fids 3F01,3F02,0015,0001'
 
@@ -643,13 +646,15 @@ Mock 卡上的内部认证挑战应答（正确/错误密钥、错误 key id、�
 
 - `3F01` ADF 名称 `A00000000386980701`
 - 密钥文件 `0010`：主控外部认证 `00`（39）、圈存 `01`（3F）、消费 `02`（3E）、
-  圈提 `03`（3D）、修改透支 `04`（3C）、内部/TAC `05`（34）、线路保护 `06`（36）、
-  重装 PIN `07`（38）、PIN `08`（3A）、内部认证登录 `09`（30）、灰锁 `0A`（35）
+  圈提 `03`（3D）、修改透支 `04`（3C）、内部/TAC `05`（34）、线路保护 `00`（36）、
+  重装 PIN `07`（38）、PIN `00`（3A）、内部认证登录 `09`（30）、灰锁 `0A`（35）
+  （`39/00`、`36/00`、`3A/00` 按类型+标识区分）
 - 二进制文件 `0015`（30 字节，`A8` 线路保护）与 `0016`（39 字节，`A8` 线路保护）
 - 循环记录文件 `0018`（10×23 字节，SFI `18`，读权限 `F1`，写权限 `EF`）
 - ED 钱包 `0001`、EP 钱包 `0002`（交易明细 SFI `18`）
 
-脚本在每一步重新选择 MF/ADF 并完成外部认证；写 `0015`/`0016` 时先选择目标 EF 并启用
+模板中的 PIN 以十进制数字配置并按 BCD 写入（默认 `123456` → `12 34 56`）；
+写 `0015`/`0016` 时先选择目标 EF 并启用
 `KEY_LINE` 线路保护。所有参数均可通过同名环境变量覆盖，`DRY_RUN=1` 仅打印 `fmcos-cli`
 命令，`TRACE=1` 打印 APDU 交互，`RUN_SMOKE_TEST=1`（默认）在最后校验 PIN 并查询钱包
 余额。模板中的默认密钥/数据仅作示例，真实发卡前必须替换。`mock`/`demo` 后端每次 CLI

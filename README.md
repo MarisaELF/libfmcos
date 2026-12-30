@@ -178,7 +178,7 @@ printf 'apdu 00A40000023F00\nquit\n' | ./build/fmcos-cli --backend pcsc --trace
 05 5555555555555555  GREY LOCK
 06 6666666666666666  RELOAD PIN
 07 8888888888888888  线路保护 / MAC
-08 PIN 123456
+08 PIN 123456（BCD 字节 `12 34 56`）
 ```
 
 ## 消费卡发卡模板

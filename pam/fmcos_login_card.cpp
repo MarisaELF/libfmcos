@@ -142,8 +142,8 @@ const std::string* option(const ParsedArgs& args, const std::string& key) {
 bool require_user(const ParsedArgs& args, UserInfo& info, std::string& error) {
     const std::string* u = option(args, "user");
     if (!u || u->empty()) {
-        error = "缺少 --user <用户名>";
-        return false;
+        //error = "缺少 --user <用户名>";
+        return user_info(std::string(getlogin()), info, error);
     }
     return user_info(*u, info, error);
 }

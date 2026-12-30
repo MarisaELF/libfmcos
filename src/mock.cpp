@@ -44,7 +44,10 @@ struct Node {
     uint8_t key_version = 1;
     uint8_t algorithm = 1;
 
-    std::map<uint8_t, KeyEntry> keys;
+    // FMCOS keys are identified by both key type and key identifier.  A
+    // directory may contain e.g. external-auth 39/00, line-protection 36/00
+    // and PIN 3A/00 at the same time.
+    std::map<std::pair<uint8_t, uint8_t>, KeyEntry> keys;
     std::vector<std::unique_ptr<Node>> children;
     Node* parent = nullptr;
 
@@ -231,14 +234,13 @@ struct MockCard::Impl {
         auto add_key = [&](Node* df, uint8_t id, const char* hex, uint8_t type = 0x39) {
             KeyEntry k;
             k.type = type;
+            k.material = from_hex(hex);
             if (type == 0x3A) {
-                k.material = string_to_bytes(hex);
                 k.max_tries = 3;
                 k.tries_left = 3;
-            } else {
-                k.material = from_hex(hex);
+                k.next_state = 1;
             }
-            df->keys[id] = k;
+            df->keys[{id, normalized_key_type(type)}] = k;
         };
 
         add_key(adf_ptr, 0x00, "0102030405060708");  // master / external auth
@@ -248,8 +250,9 @@ struct MockCard::Impl {
         add_key(adf_ptr, 0x04, "4444444444444444");  // update overdraft
         add_key(adf_ptr, 0x05, "5555555555555555");  // grey lock
         add_key(adf_ptr, 0x06, "6666666666666666");  // reload PIN
-        add_key(adf_ptr, 0x07, "8888888888888888");  // line protection
-        add_key(adf_ptr, 0x08, "123456", 0x3A);      // PIN
+        add_key(adf_ptr, 0x07, "8888888888888888");  // line protection (legacy id)
+        add_key(adf_ptr, 0x00, "8888888888888888", 0x36);  // line protection
+        add_key(adf_ptr, 0x08, "123456", 0x3A);      // PIN (BCD 12 34 56)
 
         // Key file 0010.
         auto kf = std::make_unique<Node>();
@@ -339,17 +342,71 @@ struct MockCard::Impl {
         return out;
     }
 
-    KeyEntry* find_key(uint8_t id) {
+    static uint8_t normalized_key_type(uint8_t type) {
+        return static_cast<uint8_t>(type & 0x3F);
+    }
+
+    KeyEntry* find_key_exact(uint8_t id, uint8_t type) {
         Node* owner = keys_owner();
-        auto it = owner->keys.find(id);
+        auto it = owner->keys.find({id, normalized_key_type(type)});
         if (it == owner->keys.end()) return nullptr;
         return &it->second;
     }
 
-    Bytes key_material(uint8_t id, const Bytes& fallback = Bytes(8, 0)) {
-        KeyEntry* k = find_key(id);
+    KeyEntry* find_key(uint8_t id, int preferred_type = -1) {
+        Node* owner = keys_owner();
+        if (preferred_type >= 0) {
+            uint8_t t = normalized_key_type(static_cast<uint8_t>(preferred_type));
+            auto it = owner->keys.find({id, t});
+            if (it != owner->keys.end()) return &it->second;
+            // PIN / line-protection / reload keys must never fall back to a
+            // different key type that happens to share the same id.
+            if (t == 0x3A || t == 0x36 || t == 0x38) return nullptr;
+        }
+        KeyEntry* first = nullptr;
+        for (auto& entry : owner->keys) {
+            if (entry.first.first != id) continue;
+            if (preferred_type < 0 &&
+                normalized_key_type(entry.second.type) == 0x39) {
+                return &entry.second;
+            }
+            if (!first) first = &entry.second;
+        }
+        // Legacy demo cards stored all keys with type 0x39; fall back by id.
+        return first;
+    }
+
+    KeyEntry* find_key_of_type(uint8_t type, int preferred_id = -1,
+                               int fallback_id = -1) {
+        if (preferred_id >= 0) {
+            if (KeyEntry* k = find_key_exact(static_cast<uint8_t>(preferred_id), type))
+                return k;
+            // Legacy demo layouts sometimes use a different id for the same
+            // functional key.
+            if (fallback_id >= 0) {
+                if (KeyEntry* k = find_key_exact(static_cast<uint8_t>(fallback_id), type))
+                    return k;
+            }
+        }
+        Node* owner = keys_owner();
+        for (auto& entry : owner->keys) {
+            if (normalized_key_type(entry.second.type) == normalized_key_type(type))
+                return &entry.second;
+        }
+        if (fallback_id >= 0) return find_key(static_cast<uint8_t>(fallback_id));
+        return nullptr;
+    }
+
+    Bytes key_material(uint8_t id, const Bytes& fallback = Bytes(8, 0),
+                       int preferred_type = -1) {
+        KeyEntry* k = find_key(id, preferred_type);
         if (!k) return fallback;
         return k->material;
+    }
+
+    Bytes line_key_material(const Bytes& fallback = Bytes(8, 0)) {
+        KeyEntry* k = find_key_of_type(0x36, 0x00, 0x07);
+        return k ? k->material : fallback;
     }
 
     Node* find_wallet(uint8_t type) {
@@ -390,7 +447,7 @@ struct MockCard::Impl {
 
     bool verify_line_mac(const Command& c, uint8_t p1, uint8_t p2, uint8_t lc,
                          const Bytes& data) {
-        KeyEntry* line = find_key(0x07);
+        KeyEntry* line = find_key_of_type(0x36, 0x00, 0x07);
         if (!line || line->material.empty()) return true;
         Bytes mac(c.data.end() - 4, c.data.end());
         return check_mac4(line->material, mac, c.cla, c.ins, p1, p2, lc, data);
@@ -498,7 +555,7 @@ struct MockCard::Impl {
         size_t n = std::min(want, avail);
         Bytes out(node->data.begin() + offset, node->data.begin() + offset + n);
         if ((c.cla & 0x04) && (node->type & 0xC0)) {
-            Bytes key = key_material(0x07, Bytes(8, 0));
+            Bytes key = line_key_material();
             if ((node->type & 0x40) && !out.empty()) {
                 try {
                     out = pboc_encrypt_data(key, out);
@@ -548,7 +605,7 @@ struct MockCard::Impl {
             payload.assign(c.data.begin(), c.data.end() - 4);
             if (node->type & 0x40) {
                 try {
-                    payload = pboc_decrypt_data(key_material(0x07, Bytes(8, 0)), payload);
+                    payload = pboc_decrypt_data(line_key_material(), payload);
                 } catch (...) {
                     return status(0x9302);
                 }
@@ -677,8 +734,8 @@ struct MockCard::Impl {
     }
 
     Bytes handle_verify_pin(const Command& c) {
-        KeyEntry* k = find_key(c.p2);
-        if (!k || k->type != 0x3A) return status(0x6A88);
+        KeyEntry* k = find_key(c.p2, 0x3A);
+        if (!k || normalized_key_type(k->type) != 0x3A) return status(0x6A88);
         if (k->tries_left == 0) return status(0x6983);
         Bytes pin = c.data;
         if ((c.cla & 0x04) && pin.size() >= 4) pin.assign(pin.begin(), pin.end() - 4);
@@ -693,8 +750,8 @@ struct MockCard::Impl {
 
     Bytes handle_external_auth(const Command& c) {
         if (c.data.size() != 8) return status(0x6700);
-        KeyEntry* k = find_key(c.p2);
-        if (!k) return status(0x6A88);
+        KeyEntry* k = find_key(c.p2, 0x39);
+        if (!k || normalized_key_type(k->type) != 0x39) return status(0x6A88);
         if (k->tries_left == 0) return status(0x6983);
         if (challenge.size() < 4) return status(0x6985);
         Bytes block = challenge;
@@ -740,11 +797,13 @@ struct MockCard::Impl {
         KeyEntry key;
         parse_key_record(c.data, key);
         Node* owner = keys_owner();
+        uint8_t type = normalized_key_type(key.type);
+        std::pair<uint8_t, uint8_t> slot{id, type};
         if (c.p1 == 0x01) {
-            if (owner->keys.count(id)) return status(0x6A80);
-            owner->keys[id] = key;
+            if (owner->keys.count(slot)) return status(0x6A80);
+            owner->keys[slot] = key;
         } else {
-            auto it = owner->keys.find(id);
+            auto it = owner->keys.find(slot);
             if (it == owner->keys.end()) return status(0x6A88);
             key.tries_left = key.max_tries;
             it->second = key;
@@ -839,7 +898,8 @@ struct MockCard::Impl {
             pending.random[2] = static_cast<uint8_t>(next_u32() >> 24);
             pending.random[3] = static_cast<uint8_t>(next_u32() >> 24);
             pending.txn_type = c.p1 == 0x00 ? (c.p2 == 1 ? 0x01 : 0x02) : 0x03;
-            Bytes key = key_material(key_id, Bytes(8, 0));
+            uint8_t load_key_type = c.p1 == 0x00 ? 0x3F : 0x3D;
+            Bytes key = key_material(key_id, Bytes(8, 0), load_key_type);
             Bytes random(pending.random, pending.random + 4);
             try {
                 pending.process_key =
@@ -925,7 +985,7 @@ struct MockCard::Impl {
             pending.random[2] = static_cast<uint8_t>(next_u32() >> 24);
             pending.random[3] = static_cast<uint8_t>(next_u32() >> 24);
             pending.txn_type = 0x07;
-            Bytes key = key_material(key_id, Bytes(8, 0));
+            Bytes key = key_material(key_id, Bytes(8, 0), 0x3C);
             Bytes random(pending.random, pending.random + 4);
             try {
                 pending.process_key = derive_process_key_online(key, random, w->online_seq);
@@ -1043,7 +1103,7 @@ struct MockCard::Impl {
             Bytes date(c.data.begin() + 4, c.data.begin() + 8);
             Bytes time(c.data.begin() + 8, c.data.begin() + 11);
             Bytes mac1(c.data.begin() + 11, c.data.begin() + 15);
-            Bytes key = key_material(pending.key_id, Bytes(8, 0));
+            Bytes key = key_material(pending.key_id, Bytes(8, 0), 0x3E);
             Bytes random(pending.random, pending.random + 4);
             Bytes proc;
             try {
@@ -1170,7 +1230,7 @@ struct MockCard::Impl {
             out.push_back(wallet->key_version);
             out.push_back(wallet->algorithm);
             out.insert(out.end(), pending.random, pending.random + 4);
-            Bytes key = key_material(key_id, Bytes(8, 0));
+            Bytes key = key_material(key_id, Bytes(8, 0), 0x35);
             Bytes random(pending.random, pending.random + 4);
             Bytes mac1(4, 0);
             try {
@@ -1193,7 +1253,7 @@ struct MockCard::Impl {
         Bytes date(c.data.begin() + 8, c.data.begin() + 12);
         Bytes time(c.data.begin() + 12, c.data.begin() + 15);
         Bytes mac1(c.data.begin() + 15, c.data.begin() + 19);
-        Bytes key = key_material(pending.key_id, Bytes(8, 0));
+        Bytes key = key_material(pending.key_id, Bytes(8, 0), 0x35);
         Bytes random(pending.random, pending.random + 4);
         Bytes proc;
         try {
@@ -1297,7 +1357,7 @@ struct MockCard::Impl {
             if (c.data.size() < 12) return status(0x6700);
             Bytes enc(c.data.begin(), c.data.end() - 4);
             Bytes mac(c.data.end() - 4, c.data.end());
-            KeyEntry* line = find_key(0x07);
+            KeyEntry* line = find_key_of_type(0x36, 0x00, 0x07);
             Bytes key = line ? line->material : Bytes(8, 0);
             if (challenge.size() >= 4 && key.size() >= 8) {
                 Bytes expected =
@@ -1305,7 +1365,7 @@ struct MockCard::Impl {
                                 enc, challenge);
                 if (expected != mac) return status(0x9302);
             }
-            KeyEntry* pin = find_key(c.p1);
+            KeyEntry* pin = find_key(c.p1, 0x3A);
             if (!pin) return status(0x6A88);
             try {
                 Bytes plain = pboc_decrypt_data(key, enc);
@@ -1321,8 +1381,8 @@ struct MockCard::Impl {
             if (c.data.size() < 6 || c.data.size() > 10) return status(0x6700);
             Bytes pin(c.data.begin(), c.data.end() - 4);
             Bytes mac(c.data.end() - 4, c.data.end());
-            KeyEntry* reload = find_key(0x06);
-            KeyEntry* target = find_key(c.p2);
+            KeyEntry* reload = find_key_of_type(0x38, 0x07, 0x06);
+            KeyEntry* target = find_key(c.p2, 0x3A);
             if (!target) return status(0x6A88);
             if (reload && reload->material.size() >= 16) {
                 Bytes rk = xor_key_halves(reload->material);
@@ -1337,7 +1397,7 @@ struct MockCard::Impl {
         }
         if (c.ins == 0x5E && c.p1 == 0x01) {
             // CHANGE PIN
-            KeyEntry* target = find_key(c.p2);
+            KeyEntry* target = find_key(c.p2, 0x3A);
             if (!target) return status(0x6A88);
             size_t sep = 0;
             for (size_t i = 0; i < c.data.size(); ++i) {

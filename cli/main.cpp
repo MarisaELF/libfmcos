@@ -176,9 +176,39 @@ Bytes parse_hex_bytes(const std::string &s, const char *what = "hex data") {
 }
 
 Bytes parse_pin(const std::string &s) {
+  auto bcd_digits = [](const std::string &digits) -> Bytes {
+    if (digits.empty())
+      throw UsageError("PIN 不能为空");
+    std::string d = digits;
+    for (char c : d) {
+      if (!std::isdigit(static_cast<unsigned char>(c)))
+        throw UsageError("bcd: PIN 只能包含十进制数字: " + digits);
+    }
+    if (d.size() % 2 != 0) d.push_back('F');
+    return parse_hex_bytes(d, "PIN BCD");
+  };
   if (s.rfind("hex:", 0) == 0)
     return parse_hex_bytes(s.substr(4), "PIN");
-  return string_to_bytes(s);
+  if (s.rfind("bcd:", 0) == 0)
+    return bcd_digits(s.substr(4));
+  if (s.rfind("ascii:", 0) == 0)
+    return string_to_bytes(s.substr(6));
+  if (s.rfind("str:", 0) == 0)
+    return string_to_bytes(s.substr(4));
+  // 默认按十六进制/BCD 字节解析，因此数字 PIN "123456" 等价于
+  // BCD 字节 12 34 56，与发卡模板 writekey 写入的字节一致；奇数位
+  // 十进制数字末尾补 F（如 "12345" -> 12 34 5F）。
+  if (!s.empty() &&
+      std::all_of(s.begin(), s.end(),
+                  [](unsigned char c) { return std::isdigit(c) != 0; })) {
+    return bcd_digits(s);
+  }
+  // 含 A-F 的偶数位十六进制；含非十六进制字符时回退为 ASCII，兼容旧用法。
+  try {
+    return from_hex(s);
+  } catch (const std::exception &) {
+    return string_to_bytes(s);
+  }
 }
 
 // Remove an optional "--pin <pin-key-id> <pin>" option from a command's
@@ -1152,7 +1182,7 @@ private:
               << "    05: 5555555555555555  (灰锁)\n"
               << "    06: 6666666666666666  (重装 PIN)\n"
               << "    07: 8888888888888888  (线路保护 / MAC)\n"
-              << "    08: PIN 123456 (3 次机会)\n";
+              << "    08: PIN 123456 (BCD 12 34 56, 3 次机会)\n";
     return true;
   }
 
@@ -1686,10 +1716,21 @@ private:
     if (!res.error.empty())
       std::cout << "error=" << res.error << "\n";
     if (!res.success && hint_enabled &&
+        res.error.rfind("VERIFY PIN failed", 0) == 0) {
+      std::cout << "提示: 检查 --pin 的密钥标识与 PIN 字节编码；发卡模板默认 PIN "
+                   "为类型 3A/标识 00、BCD 字节（--pin 00 123456），demo 卡为 "
+                   "--pin 08 123456。\n";
+    }
+    if (!res.success && hint_enabled &&
         (res.init.sw() == 0x6982 || res.init.sw() == 0x6985)) {
       std::cout << "提示: ED/EP 交易前通常需要验证 PIN（verifypin，或加 --pin "
                    "<pin-key-id> <pin>）；"
-                   "并确认已选择应用、钱包/交易明细文件及圈存密钥正确。\n";
+                   "并确认已选择应用（select namehex ...）、钱包/交易明细文件及圈存密钥正确。\n";
+    }
+    if (!res.success && hint_enabled && res.credit.sw() == 0x9403) {
+      std::cout << "提示: CREDIT FOR LOAD 返回 9403 表示钱包引用的内部/TAC "
+                   "密钥未找到；请确认已写入类型 34、标识 00 的内部密钥（可用 "
+                   "KEY_INTERNAL 执行 writekey add/update 00 34 ...）。\n";
     }
     return res.success;
   }
