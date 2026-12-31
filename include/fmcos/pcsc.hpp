@@ -32,6 +32,12 @@ public:
      * If `protocol` is 0, T=0|T=1 is requested and the active protocol is used.
      */
     void connect(const std::string& reader = "", bool shared = true);
+    
+    /**
+     * Prepare for lazy connection: save reader info but don't connect yet.
+     * Connection happens on first transmit. Throws only if no readers available.
+     */
+    void connect_lazy(const std::string& reader = "", bool shared = true);
 
     void disconnect();
     bool connected() const;

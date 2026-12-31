@@ -214,6 +214,12 @@ struct Pn532::Impl {
         // PN532 HSU wake-up sequence, required before each frame on modules
         // that return to power-down between commands.
         static const uint8_t kWakeup[] = {0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00};
+        
+        // Flush any pending data before sending new command.
+        // This handles cases where a previous InListPassiveTarget timed out
+        // and may have left the PN532 in a waiting state.
+        tcflush(fd, TCIFLUSH);
+        
         Bytes tx;
         tx.reserve(sizeof(kWakeup) + frame.size());
         tx.insert(tx.end(), kWakeup, kWakeup + sizeof(kWakeup));
@@ -329,13 +335,6 @@ std::vector<Bytes> Pn532::list_passive_targets() {
         // command is aborted by the next command.
         if (std::string(e.what()) == "PN532 response timeout") {
             impl_->target_active = false;
-            // Abort the pending command by sending InRelease, which will
-            // terminate the polling and clean up the state.
-            try {
-                impl_->command(Bytes{0x52, 0x00});  // InRelease all targets
-            } catch (...) {
-                // Ignore errors from InRelease; just trying to clean up.
-            }
             return {};
         }
         throw;
@@ -394,10 +393,17 @@ Bytes Pn532::data_exchange(const Bytes& apdu) {
             }
             return Bytes(resp.begin() + 1, resp.end());
         } catch (const std::runtime_error& e) {
-            // On first attempt failure, try to re-select the card.
+            // On first attempt failure, try to clean up state and re-select the card.
             if (attempt == 0) {
                 try {
                     impl_->target_active = false;
+                    // Send InRelease to clean up any stale target state.
+                    try {
+                        impl_->command(Bytes{0x52, 0x01});  // InRelease target 1
+                    } catch (...) {
+                        // Ignore InRelease errors; just attempting cleanup.
+                    }
+                    // Re-select the card.
                     if (list_passive_targets().empty()) {
                         throw std::runtime_error("PN532: failed to re-select card (no card found)");
                     }

@@ -231,30 +231,41 @@ void Pcsc::connect(const std::string& reader, bool shared) {
         if (list.empty()) throw std::runtime_error("no PC/SC readers available");
         name = list.front();
     }
+    // Save reader info for potential auto-reconnect later.
+    impl_->reader_name = name;
+    impl_->shared_mode = shared;
+    
     DWORD protocols = SCARD_PROTOCOL_ANY;
     DWORD mode = shared ? SCARD_SHARE_SHARED : SCARD_SHARE_EXCLUSIVE;
     LONG rc = impl_->api.Connect(impl_->ctx, name.c_str(), mode, protocols, &impl_->card,
                                  &impl_->active_protocol);
     if (rc != SCARD_S_SUCCESS) {
-        // Silent fail only for SCARD_E_NO_SMARTCARD; will retry on first transmit.
-        if (rc == 0x8010000C) {  // SCARD_E_NO_SMARTCARD
-            impl_->have_card = false;
-            impl_->reader_name = name;
-            impl_->shared_mode = shared;
-            return;
-        }
+        impl_->have_card = false;
         throw std::runtime_error("SCardConnect(" + name + ") failed: " + pcsc_error(rc));
     }
     impl_->have_card = true;
+}
+
+void Pcsc::connect_lazy(const std::string& reader, bool shared) {
+    impl_->disconnect();
+    impl_->ensure_context();
+    std::string name = reader;
+    if (name.empty()) {
+        auto list = readers();
+        if (list.empty()) throw std::runtime_error("no PC/SC readers available");
+        name = list.front();
+    }
+    // Save reader info but don't connect yet. Connection will happen on first transmit.
     impl_->reader_name = name;
     impl_->shared_mode = shared;
+    impl_->have_card = false;
 }
 
 void Pcsc::disconnect() { impl_->disconnect(); }
 bool Pcsc::connected() const { return impl_->have_card; }
 
 Bytes Pcsc::transmit(const Bytes& command_apdu) {
-    // Auto-reconnect if not connected (e.g., silent fail during connect).
+    // Auto-connect if not connected yet (lazy connection mode).
     if (!impl_->have_card && !impl_->reader_name.empty()) {
         try {
             DWORD protocols = SCARD_PROTOCOL_ANY;
@@ -265,7 +276,7 @@ Bytes Pcsc::transmit(const Bytes& command_apdu) {
                 impl_->have_card = true;
             }
         } catch (...) {
-            // Ignore connection errors; will fail below with appropriate message.
+            // Will fail below with appropriate message.
         }
     }
     

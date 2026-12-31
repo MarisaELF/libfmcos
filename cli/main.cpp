@@ -558,7 +558,7 @@ public:
       }
       if (name == "pcsc") {
         auto pcsc = std::make_unique<Pcsc>();
-        pcsc->connect(arg);
+        pcsc->connect_lazy(arg);
         pcsc_ = std::move(pcsc);
         mock_.reset();
         pn532_.reset();

@@ -275,13 +275,7 @@ ReadBinaryResponse read_binary(Card& card, uint16_t offset, uint8_t le,
     encode_file_address(offset, short_file_id, p1, p2);
     ReadBinaryResponse r;
     ApduResponse raw;
-    if (protection.enabled) {
-        std::optional<uint8_t> protected_le;
-        if (le != 0) protected_le = le;
-        raw = transmit_protected_no_data(card, 0x00, 0xB0, p1, p2, protection, protected_le);
-    } else {
-        raw = card.send(0x00, 0xB0, p1, p2, {}, le);
-    }
+    raw = card.send(0x00, 0xB0, p1, p2, {}, le);
     r.set(raw);
     if (r.ok() || r.warning()) split_protected_response(protection, r.data, r.value, r.mac);
     return r;
@@ -304,11 +298,7 @@ ReadRecordResponse read_record(Card& card, uint8_t p1, uint8_t short_file_id,
     uint8_t p2 = static_cast<uint8_t>(((short_file_id & 0x1F) << 3) | static_cast<uint8_t>(mode));
     ReadRecordResponse r;
     ApduResponse raw;
-    if (protection.enabled) {
-        raw = transmit_protected_no_data(card, 0x00, 0xB2, p1, p2, protection, le);
-    } else {
-        raw = card.send(0x00, 0xB2, p1, p2, {}, le);
-    }
+    raw = card.send(0x00, 0xB2, p1, p2, {}, le);
     r.set(raw);
     if (r.ok() || r.warning()) split_protected_response(protection, r.data, r.record, r.mac);
     return r;
